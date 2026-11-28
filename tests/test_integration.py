@@ -1011,3 +1011,38 @@ async def test_keeps_running_up_to_next_quarter(hass: HomeAssistant) -> None:
     coordinator._commanded = True
     far = pl.Plan(pl.MODE_QUARTERS, 9.5, 4, [q + timedelta(hours=2)], "ver")
     assert not coordinator._keep_running(far, now).charge_now(now)
+
+
+async def test_old_learned_factor_is_reset(hass: HomeAssistant) -> None:
+    """Review #13: a factor learned before 0.7.1 may hold one-phase data."""
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    await coordinator._store.async_save({"charge_factor": 0.57, "measured_power_kw": 4.5})
+    await coordinator.async_load()
+    assert coordinator.charge_factor is None and coordinator.measured_power_kw is None
+    await coordinator._store.async_save({"charge_factor": 0.88, "factor_rev": 1})
+    await coordinator.async_load()
+    assert coordinator.charge_factor == 0.88
+    await coordinator._store.async_save({"charge_factor": 0.4, "factor_rev": 1})
+    await coordinator.async_load()
+    assert coordinator.charge_factor is None
+
+
+async def test_one_phase_does_not_lower_measured_power(hass: HomeAssistant, freezer) -> None:
+    entry = await _setup(hass)
+    coordinator = await _learning_setup(hass, freezer, entry, 3700)
+    assert coordinator.measured_power_kw is None
+
+
+async def test_keep_running_only_on_fixed_tariff(hass: HomeAssistant) -> None:
+    from custom_components.laadplanner import planner as pl
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    await coordinator.async_set("contract", "dynamisch")
+    now = dt_util.now().replace(hour=23, minute=34, second=0, microsecond=0)
+    q = pl.floor_quarter(now)
+    night = [q + timedelta(minutes=30)]
+    coordinator.plan = pl.Plan(pl.MODE_QUARTERS, 10, 2, [q] + night, "oud")
+    coordinator._commanded = True
+    new = pl.Plan(pl.MODE_QUARTERS, 9.5, 1, list(night), "nieuw")
+    assert not coordinator._keep_running(new, now).charge_now(now)

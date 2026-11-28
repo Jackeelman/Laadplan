@@ -100,8 +100,8 @@ De Enphase-cloud meldt de stand van de laadpaal minuten te laat (getest 15-11-20
 - De Enphase-cloud negeert een stopcommando voor een laadsessie die hij zelf nog niet kent (getest 15-11-2026: "uit" om 19:56:45 genegeerd, de cloud stond nog op gepauzeerd terwijl de auto op 11,7 kW laadde). Was "uit" verstuurd terwijl de cloud de paal nog niet als aan zag, dan stuurt de module het opnieuw zodra de cloud de paal wél als aan meldt.
 - Na elk stuurcommando vraagt hij de Enphase-integratie (als die `start_live_stream` heeft) om een tijd lang snellere cloudupdates.
 - Elk stuurcommando staat op info-niveau in het log ("Laadplanner: laadpaal aan/uit").
-- Het deel dat de auto van het ingestelde vermogen opneemt, leert hij alleen als de paal op Handmatig staat (Groen kan op één fase laden). Neemt de auto minder dan de helft van het ingestelde vermogen op, dan laadt de paal op één fase of in zijn veiligheidsstand; dat leert hij niet (gezien 23-11: uren op één fase drukten de schatting van 9,9 naar 5,9 kW).
-- Loopt het laden al en valt het huidige kwartier uit het plan terwijl het volgende geplande kwartier binnen 30 minuten begint, dan laadt hij door tot dat kwartier. De auto is dan alleen iets eerder klaar (gezien 28-11: aan 23:31, uit 23:34, aan 23:45, uit 23:47).
+- Het deel dat de auto van het ingestelde vermogen opneemt, leert hij alleen als de paal op Handmatig staat (Groen kan op één fase laden). Neemt de auto minder dan de helft van het ingestelde vermogen op, dan laadt de paal op één fase of in zijn veiligheidsstand; dat leert hij niet (gezien 23-11: uren op één fase drukten de schatting van 9,9 naar 5,9 kW). Een factor die vóór 0.7.1 geleerd is, gooit hij bij de update één keer weg; hij begint dan weer bij 90%.
+- Loopt het laden al en valt het huidige kwartier uit het plan terwijl het volgende geplande kwartier binnen 30 minuten begint, dan laadt hij door tot dat kwartier. Alleen bij een vast contract. De auto is dan alleen iets eerder klaar (gezien 28-11: aan 23:31, uit 23:34, aan 23:45, uit 23:47).
 
 ## Terugvaloptie via de auto (FordPass)
 

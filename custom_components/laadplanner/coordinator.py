@@ -88,6 +88,8 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+FACTOR_REV = 1  # bump to throw away learned charge factors
+
 STOP_REASON_STILL = "laadt nog steeds"
 
 _BAD = (None, "", STATE_UNKNOWN, STATE_UNAVAILABLE)
@@ -260,6 +262,13 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.sim = stored.get("sim", {})
         self.measured_power_kw = stored.get("measured_power_kw")
         self.charge_factor = stored.get("charge_factor")
+        if stored.get("factor_rev") != FACTOR_REV:
+            # Learned before one-phase sessions were filtered out (0.7.1):
+            # possibly dragged down (23-11). Start over from the default.
+            self.measured_power_kw = None
+            self.charge_factor = None
+        elif self.charge_factor is not None and self.charge_factor < LEARN_MIN_RATIO:
+            self.charge_factor = None
         self.charger_phases = stored.get("charger_phases")
         self.car_paused_by_us = bool(stored.get("car_paused_by_us", False))
 
@@ -353,10 +362,12 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         quarter in front of the night can drop out of the plan, only to come
         back a few minutes later (28-11: on 23:31, off 23:34, on 23:45, off
         23:47). If the previous plan charged now and the next planned quarter
-        is close, fill the gap: the car is just done a little earlier.
+        is close, fill the gap: the car is just done a little earlier. Only on
+        the fixed tariff, where the time of day costs nothing.
         """
         prev = self.plan
         if (prev is None or self._commanded is not True or not plan.slots
+                or self.settings.get(SET_CONTRACT) != pl.CONTRACT_FIXED
                 or plan.mode not in (pl.MODE_QUARTERS, pl.MODE_SOLAR_TOPUP)
                 or plan.charge_now(now) or not prev.charge_now(now)):
             return plan
@@ -368,7 +379,7 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         moment = current
         while moment < first:
             gap.append(moment)
-            moment += timedelta(minutes=15)
+            moment += pl.QUARTER
         return replace(plan, slots=sorted(set(plan.slots) | set(gap)))
 
     def _setting_time(self, key: str, default: time) -> time:
@@ -491,7 +502,8 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         set_kw = self._set_power_kw()
         if set_kw:
             factor = self.charge_factor
-            if factor is None and self.measured_power_kw:
+            if (factor is None and self.measured_power_kw
+                    and self.measured_power_kw / set_kw >= LEARN_MIN_RATIO):
                 # first run after updating: start from what was learned
                 factor = min(1.0, self.measured_power_kw / set_kw)
             return set_kw * (factor if factor is not None else DEFAULT_CHARGE_FACTOR)
@@ -516,12 +528,18 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         kw = value if unit == "kw" else value / 1000
         if kw < 1.0:  # not charging
             return
+        set_kw = self._set_power_kw()
+        if set_kw and kw / set_kw < LEARN_MIN_RATIO:
+            # Far below what the set current gives on all phases: the charger
+            # fell back to one phase or its safety limit (23-11: 3.7 kW on
+            # one phase for hours dragged the factor down, so the plan of
+            # 28-11 counted on 5.9 kW instead of 9.9). Not the car: skip.
+            return
         if self.measured_power_kw is None:
             self.measured_power_kw = kw
         else:
             self.measured_power_kw = 0.9 * self.measured_power_kw + 0.1 * kw
 
-        set_kw = self._set_power_kw()
         if not set_kw or self._amps_candidate_since is None:
             return
         if self._amps_candidate != self.charger_amps:
@@ -530,12 +548,6 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return  # the measurement window may still hold the old current
         if not self._mode_is(self.conf(CONF_MANUAL_OPTION)):
             return  # green mode may charge on one phase or at a lower current
-        if kw / set_kw < LEARN_MIN_RATIO:
-            # Far below what the set current gives on all phases: the charger
-            # fell back to one phase or its safety limit (23-11: 3.7 kW on
-            # one phase for hours dragged the factor down, so the plan of
-            # 28-11 counted on 5.9 kW instead of 9.9). Not the car: skip.
-            return
         ratio = min(1.0, kw / set_kw)
         if self.charge_factor is None:
             self.charge_factor = ratio
@@ -652,6 +664,7 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "sim": self.sim,
             "measured_power_kw": self.measured_power_kw,
             "charge_factor": self.charge_factor,
+            "factor_rev": FACTOR_REV,
             "charger_phases": self.charger_phases,
             "car_paused_by_us": self.car_paused_by_us,
         }
