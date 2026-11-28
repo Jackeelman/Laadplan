@@ -959,3 +959,55 @@ async def test_busy_house_does_not_block_start(hass: HomeAssistant, freezer) -> 
                           {"safe_limit_active": True})
     await _active(hass, entry)                          # direct, switch off
     assert len(on) == 1
+
+
+# --- 28-11: one-phase sessions don't teach, keep running across a short gap ---
+
+async def _learning_setup(hass, freezer, entry, watts):
+    hass.states.async_set("number.auto_iq_ev_charger_1219_standaard_laadniveau", "16")
+    hass.states.async_set("sensor.iq_ev_charger_1219_elektrische_fase", "Three Phase")
+    coordinator = entry.runtime_data
+    for i in range(10):                                 # 10 min steady at 16 A
+        freezer.tick(timedelta(minutes=1))
+        hass.states.async_set("sensor.iq_ev_charger_1219_vermogen", str(watts + i),
+                              {"unit_of_measurement": "W"})
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+    return coordinator
+
+
+async def test_one_phase_charging_is_not_learned(hass: HomeAssistant, freezer) -> None:
+    """23-11: 3.7 kW on one phase at 16 A set; that is not the car's share."""
+    entry = await _setup(hass)
+    coordinator = await _learning_setup(hass, freezer, entry, 3700)
+    assert coordinator.charge_factor is None
+
+
+async def test_three_phase_charging_is_learned(hass: HomeAssistant, freezer) -> None:
+    entry = await _setup(hass)
+    coordinator = await _learning_setup(hass, freezer, entry, 9900)
+    assert coordinator.charge_factor is not None
+    assert 0.85 < coordinator.charge_factor < 0.92
+
+
+async def test_keeps_running_up_to_next_quarter(hass: HomeAssistant) -> None:
+    """28-11: an evening quarter dropped out while charging (on 23:31, off
+    23:34); keep charging when the next planned quarter is close."""
+    from custom_components.laadplanner import planner as pl
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    now = dt_util.now().replace(hour=23, minute=34, second=0, microsecond=0)
+    q = pl.floor_quarter(now)
+    night = [q + timedelta(minutes=30 + 15 * i) for i in range(4)]
+    coordinator.plan = pl.Plan(pl.MODE_QUARTERS, 10, 5, [q] + night, "oud")
+    coordinator._commanded = True
+    new = pl.Plan(pl.MODE_QUARTERS, 9.5, 4, list(night), "nieuw")
+    kept = coordinator._keep_running(new, now)
+    assert kept.charge_now(now)
+    assert kept.slots[:2] == [q, q + timedelta(minutes=15)]
+    # Not when we did not start it, or when the next quarter is far away.
+    coordinator._commanded = None
+    assert not coordinator._keep_running(new, now).charge_now(now)
+    coordinator._commanded = True
+    far = pl.Plan(pl.MODE_QUARTERS, 9.5, 4, [q + timedelta(hours=2)], "ver")
+    assert not coordinator._keep_running(far, now).charge_now(now)

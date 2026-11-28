@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, time, timedelta
 import logging
 from typing import Any
@@ -28,6 +29,8 @@ from .const import (
     START_CONFIRM_S,
     STOP_MAX_RESENDS,
     STOP_ROUND_RETRY_S,
+    LEARN_MIN_RATIO,
+    KEEP_RUNNING_GAP_S,
     START_STUCK_RETRY_S,
     START_STUCK_S,
     START_STUCK_TRIES,
@@ -300,7 +303,7 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._read_charger_setting(now)
         self._learn_power(now)
         plan_input = self._build_input(now, prices)
-        plan = pl.make_plan(plan_input)
+        plan = self._keep_running(pl.make_plan(plan_input), now)
         self.plan = plan
         self.data_deadline = plan_input.deadline
         sim = self._simulate(now, prices)
@@ -342,6 +345,31 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "prices_known": len(prices),
             "sim": self._sim_shown,
         }
+
+    def _keep_running(self, plan: pl.Plan, now: datetime) -> pl.Plan:
+        """Don't stop a charge that runs on into the planned quarters.
+
+        While charging, the learned power and the need move, and an evening
+        quarter in front of the night can drop out of the plan, only to come
+        back a few minutes later (28-11: on 23:31, off 23:34, on 23:45, off
+        23:47). If the previous plan charged now and the next planned quarter
+        is close, fill the gap: the car is just done a little earlier.
+        """
+        prev = self.plan
+        if (prev is None or self._commanded is not True or not plan.slots
+                or plan.mode not in (pl.MODE_QUARTERS, pl.MODE_SOLAR_TOPUP)
+                or plan.charge_now(now) or not prev.charge_now(now)):
+            return plan
+        current = pl.floor_quarter(now)
+        first = plan.next_start(now)
+        if first is None or (first - current).total_seconds() > KEEP_RUNNING_GAP_S:
+            return plan
+        gap = []
+        moment = current
+        while moment < first:
+            gap.append(moment)
+            moment += timedelta(minutes=15)
+        return replace(plan, slots=sorted(set(plan.slots) | set(gap)))
 
     def _setting_time(self, key: str, default: time) -> time:
         raw = str(self.settings.get(key, default.strftime("%H:%M")))
@@ -502,7 +530,13 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return  # the measurement window may still hold the old current
         if not self._mode_is(self.conf(CONF_MANUAL_OPTION)):
             return  # green mode may charge on one phase or at a lower current
-        ratio = max(0.3, min(1.0, kw / set_kw))
+        if kw / set_kw < LEARN_MIN_RATIO:
+            # Far below what the set current gives on all phases: the charger
+            # fell back to one phase or its safety limit (23-11: 3.7 kW on
+            # one phase for hours dragged the factor down, so the plan of
+            # 28-11 counted on 5.9 kW instead of 9.9). Not the car: skip.
+            return
+        ratio = min(1.0, kw / set_kw)
         if self.charge_factor is None:
             self.charge_factor = ratio
         else:
