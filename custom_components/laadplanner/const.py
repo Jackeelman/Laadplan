@@ -27,6 +27,8 @@ VOLTAGE = 230.0              # grid voltage per phase
 CURRENT_SETTLE_S = 120       # ignore current changes shorter than this
 LEARN_SETTLE_S = 300         # learn the car's share only at a steady current
 DEFAULT_CHARGE_FACTOR = 0.9  # share of the set power the car takes, until learned
+LEARN_MIN_RATIO = 0.5        # below this share: one phase or safety limit, don't learn
+KEEP_RUNNING_GAP_S = 1800    # keep charging up to the next planned quarter if this close
 VIN_PLACEHOLDER = "jouw_vin"
 
 # Car charge status values meaning "the car stopped: its own limit is reached"
