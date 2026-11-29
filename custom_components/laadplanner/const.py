@@ -28,6 +28,9 @@ CURRENT_SETTLE_S = 120       # ignore current changes shorter than this
 LEARN_SETTLE_S = 300         # learn the car's share only at a steady current
 DEFAULT_CHARGE_FACTOR = 0.9  # share of the set power the car takes, until learned
 LEARN_MIN_RATIO = 0.5        # below this share: one phase or safety limit, don't learn
+ENERGY_WINDOW_S = 600        # learn from the charger's kWh meter over at least this long
+ENERGY_MAX_GAP_S = 1800      # ... and start over when samples are further apart
+ENERGY_WEIGHT = 0.3          # a 10-minute kWh average is worth more than one power reading
 KEEP_RUNNING_GAP_S = 1800    # keep charging up to the next planned quarter if this close
 VIN_PLACEHOLDER = "jouw_vin"
 
@@ -49,6 +52,7 @@ CONF_EXPORT = "export_energy_entity"
 CONF_CHARGER_MODE = "charger_mode_entity"
 CONF_CHARGER_SWITCH = "charger_switch_entity"
 CONF_CHARGER_POWER = "charger_power_entity"
+CONF_CHARGER_ENERGY = "charger_energy_entity"
 CONF_CAR_STATUS = "car_charge_status_entity"
 CONF_CAR_REFRESH = "car_last_refresh_entity"
 CONF_CHARGER_CURRENT = "charger_current_entity"
@@ -65,6 +69,7 @@ CONF_NOTIFY = "notify_service"
 # Entity fields that may be left empty
 OPTIONAL_ENTITIES = (
     "charger_power_entity",
+    "charger_energy_entity",
     "car_charge_status_entity",
     "car_last_refresh_entity",
     "charger_current_entity",
@@ -86,6 +91,7 @@ DEFAULTS = {
     CONF_CHARGER_MODE: "select.iq_ev_charger_1219_laadmodus",
     CONF_CHARGER_SWITCH: "switch.iq_ev_charger_1219",
     CONF_CHARGER_POWER: "sensor.iq_ev_charger_1219_vermogen",
+    CONF_CHARGER_ENERGY: "sensor.iq_ev_charger_1219_levensduurenergie",
     CONF_CHARGER_CURRENT: "number.auto_iq_ev_charger_1219_standaard_laadniveau",
     CONF_CHARGER_PHASES: "sensor.iq_ev_charger_1219_elektrische_fase",
     CONF_CHARGER_SAFE: "sensor.iq_ev_charger_1219_ampere_instellen",

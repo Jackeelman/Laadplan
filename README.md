@@ -31,6 +31,7 @@ Daarna: **Instellingen → Apparaten en diensten → Integratie toevoegen → La
 | P1 import / export | `sensor.meterkast_p1_meter_hw_energie_import` / `_export` |
 | Laadmodus / aan-uit | `select.iq_ev_charger_1219_laadmodus` / `switch.iq_ev_charger_1219` |
 | Laadvermogen (optioneel) | `sensor.iq_ev_charger_1219_vermogen` |
+| Energiemeter laadpaal (optioneel) | `sensor.iq_ev_charger_1219_levensduurenergie` |
 | Ingestelde laadstroom (optioneel) | `number.auto_iq_ev_charger_1219_standaard_laadniveau` |
 | Fasen laadpaal (optioneel) | `sensor.iq_ev_charger_1219_elektrische_fase` |
 | Gebruikte laadstroom (optioneel) | `sensor.iq_ev_charger_1219_ampere_instellen` |
@@ -102,6 +103,10 @@ De Enphase-cloud meldt de stand van de laadpaal minuten te laat (getest 15-11-20
 - Elk stuurcommando staat op info-niveau in het log ("Laadplanner: laadpaal aan/uit").
 - Het deel dat de auto van het ingestelde vermogen opneemt, leert hij alleen als de paal op Handmatig staat (Groen kan op één fase laden). Neemt de auto minder dan de helft van het ingestelde vermogen op, dan laadt de paal op één fase of in zijn veiligheidsstand; dat leert hij niet (gezien 23-11: uren op één fase drukten de schatting van 9,9 naar 5,9 kW). Een factor die vóór 0.7.1 geleerd is, gooit hij bij de update één keer weg; hij begint dan weer bij 90%.
 - Loopt het laden al en valt het huidige kwartier uit het plan terwijl het volgende geplande kwartier binnen 30 minuten begint, dan laadt hij door tot dat kwartier. Alleen bij een vast contract. De auto is dan alleen iets eerder klaar (gezien 28-11: aan 23:31, uit 23:34, aan 23:45, uit 23:47).
+
+## Leren van het laadvermogen
+
+Hoeveel de auto echt afneemt, leert de module uit de **energiemeter van de laadpaal** (kWh-totaal), gemiddeld over minstens 10 minuten. Dat gebeurt alleen bij een vaste laadstroom, in de stand Handmatig en terwijl er geladen wordt. Het vermogensgetal van Enphase is een korte vensterschatting die flink springt (28-11: van 2,8 tot 13,8 kW); de kWh-meter gaf over 63 minuten netjes 10,7 kW. Zonder energiemeter valt de module terug op het vermogensgetal.
 
 ## Terugvaloptie via de auto (FordPass)
 
