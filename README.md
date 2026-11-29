@@ -40,6 +40,8 @@ Daarna: **Instellingen → Apparaten en diensten → Integratie toevoegen → La
 | Auto: laden pauzeren / starten (optioneel) | `button.fordpass_jouw_vin_evpause` / `button.fordpass_jouw_vin_evstart` |
 | Vermogen thuisaccu (optioneel, W, + = ontladen) | `sensor.energy_battery_batterij_ontladen_batterij_laden_net_power` |
 
+Bij elke nieuwe versie maakt GitHub automatisch een release (bijvoorbeeld `v0.7.2`), zodat HACS het versienummer laat zien in plaats van een commitcode.
+
 ## Na installatie instellen
 
 1. **Tarieven** (onder Configuratie van het apparaat Laadplanner), in €/kWh incl. btw:
