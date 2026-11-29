@@ -30,6 +30,9 @@ from .const import (
     STOP_MAX_RESENDS,
     STOP_ROUND_RETRY_S,
     LEARN_MIN_RATIO,
+    ENERGY_MAX_GAP_S,
+    ENERGY_WEIGHT,
+    ENERGY_WINDOW_S,
     KEEP_RUNNING_GAP_S,
     START_STUCK_RETRY_S,
     START_STUCK_S,
@@ -53,6 +56,7 @@ from .const import (
     CONF_CHARGER_MODE,
     CONF_CHARGER_PHASES,
     CONF_CHARGER_SAFE,
+    CONF_CHARGER_ENERGY,
     CONF_CHARGER_POWER,
     CONF_CHARGER_SWITCH,
     CONF_EXPORT,
@@ -210,6 +214,9 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Current setting candidate, so short jumps can be ignored.
         self._amps_candidate: float | None = None
         self._amps_candidate_since: datetime | None = None
+        # Start of the current kWh window on the charger's own energy meter:
+        # (sample time, kWh).
+        self._energy_start: tuple[datetime, float] | None = None
         # Grid import power from the P1 meter (kW), and its value at the
         # moment of the last stop: the one signal that does not depend on
         # the Enphase or Ford cloud.
@@ -517,6 +524,8 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         average, not a control signal. With the set current known, learn the
         share of that power the car takes, only at a steady current.
         """
+        if self._learn_from_energy():
+            return
         state = self._state(CONF_CHARGER_POWER)
         value = _float(state)
         if value is None or state is None:
@@ -553,6 +562,67 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.charge_factor = ratio
         else:
             self.charge_factor = 0.9 * self.charge_factor + 0.1 * ratio
+
+    def _energy_sample(self) -> tuple[datetime, float] | None:
+        """The charger's kWh meter reading and when it was really taken."""
+        state = self._state(CONF_CHARGER_ENERGY)
+        value = _float(state)
+        if state is None or value is None:
+            return None
+        if str(state.attributes.get("unit_of_measurement", "kWh")).lower() == "wh":
+            value /= 1000
+        when = dt_util.parse_datetime(str(state.attributes.get("sampled_at_utc") or ""))
+        return (when or state.last_updated), value
+
+    def _steady_for_learning(self, since: datetime) -> bool:
+        """Manual mode, charging, and the set current unchanged since ``since``."""
+        return bool(
+            self.charger_amps
+            and self._amps_candidate == self.charger_amps
+            and self._amps_candidate_since is not None
+            and self._amps_candidate_since <= since
+            and self._mode_is(self.conf(CONF_MANUAL_OPTION))
+            and self._power_shows_charging()
+        )
+
+    def _learn_from_energy(self) -> bool:
+        """Learn the car's share from the charger's own kWh meter.
+
+        The charger power sensor is a short window estimate and jumps
+        between 2.8 and 13.8 kW (28-11); the kWh meter over 10 minutes or
+        more gives the real average (28-11: 11.21 kWh in 63 min = 10.7 kW).
+        Returns False when there is no usable meter, so the caller falls
+        back to the power sensor.
+        """
+        sample = self._energy_sample()
+        if sample is None:
+            return False
+        when, kwh = sample
+        start = self._energy_start
+        if (start is None or kwh < start[1]
+                or (when - start[0]).total_seconds() > ENERGY_MAX_GAP_S
+                or not self._steady_for_learning(start[0])):
+            # (Re)start the window, only from a steady charging moment.
+            self._energy_start = (when, kwh) if self._steady_for_learning(when) else None
+            return True
+        seconds = (when - start[0]).total_seconds()
+        if seconds < ENERGY_WINDOW_S:
+            return True
+        self._energy_start = (when, kwh)
+        kw = (kwh - start[1]) / (seconds / 3600)
+        set_kw = self._set_power_kw()
+        if kw < 1.0 or not set_kw or kw / set_kw < LEARN_MIN_RATIO:
+            return True  # paused, one phase or safety limit: not the car
+        if self.measured_power_kw is None:
+            self.measured_power_kw = kw
+        else:
+            self.measured_power_kw = (1 - ENERGY_WEIGHT) * self.measured_power_kw + ENERGY_WEIGHT * kw
+        ratio = min(1.0, kw / set_kw)
+        if self.charge_factor is None:
+            self.charge_factor = ratio
+        else:
+            self.charge_factor = (1 - ENERGY_WEIGHT) * self.charge_factor + ENERGY_WEIGHT * ratio
+        return True
 
     def _build_input(self, now: datetime, prices: list[pl.PriceSlot]) -> pl.PlanInput:
         deadline = pl.next_deadline(now, self._deadline_time())

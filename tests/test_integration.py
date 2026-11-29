@@ -1046,3 +1046,77 @@ async def test_keep_running_only_on_fixed_tariff(hass: HomeAssistant) -> None:
     coordinator._commanded = True
     new = pl.Plan(pl.MODE_QUARTERS, 9.5, 1, list(night), "nieuw")
     assert not coordinator._keep_running(new, now).charge_now(now)
+
+
+# --- learning from the charger's own kWh meter (28-11) ------------------------
+
+ENERGY = "sensor.iq_ev_charger_1219_levensduurenergie"
+POWER = "sensor.iq_ev_charger_1219_vermogen"
+
+
+def _energy(hass, kwh):
+    hass.states.async_set(ENERGY, f"{kwh:.2f}", {"unit_of_measurement": "kWh",
+                          "sampled_at_utc": dt_util.utcnow().isoformat()})
+
+
+async def _charging_at_16a(hass, freezer):
+    _current(hass, "16.0")
+    freezer.tick(timedelta(minutes=10))
+    entry = await _setup(hass)
+    hass.states.async_set(POWER, "10000", {"unit_of_measurement": "W"})
+    return entry.runtime_data
+
+
+async def test_learns_from_energy_meter_not_from_jumpy_power(hass: HomeAssistant, freezer) -> None:
+    coordinator = await _charging_at_16a(hass, freezer)
+    kwh = 1509.80
+    _energy(hass, kwh)
+    await coordinator.async_refresh()
+    jumpy = ["2833", "13800", "6359", "13459", "7933", "12736"]
+    for minute in range(1, 13):
+        freezer.tick(timedelta(minutes=1))
+        kwh += 10.7 / 60                      # the car really takes 10.7 kW
+        _energy(hass, kwh)
+        hass.states.async_set(POWER, jumpy[minute % len(jumpy)], {"unit_of_measurement": "W"})
+        await coordinator.async_refresh()
+    assert abs(coordinator.charge_factor - 10.7 / 11.04) < 0.01
+    assert abs(coordinator.measured_power_kw - 10.7) < 0.1
+
+
+async def test_no_energy_learning_across_a_current_change(hass: HomeAssistant, freezer) -> None:
+    coordinator = await _charging_at_16a(hass, freezer)
+    kwh = 1500.0
+    _energy(hass, kwh)
+    await coordinator.async_refresh()
+    for minute in range(1, 13):
+        freezer.tick(timedelta(minutes=1))
+        kwh += 10.7 / 60
+        if minute == 5:
+            _current(hass, "10.0")            # changed halfway the window
+        _energy(hass, kwh)
+        await coordinator.async_refresh()
+    assert coordinator.charge_factor is None
+
+
+async def test_no_energy_learning_in_green_mode(hass: HomeAssistant, freezer) -> None:
+    coordinator = await _charging_at_16a(hass, freezer)
+    hass.states.async_set("select.iq_ev_charger_1219_laadmodus", "Groen",
+                          {"options": ["Handmatig", "Gepland", "Groen"]})
+    kwh = 1500.0
+    _energy(hass, kwh)
+    await coordinator.async_refresh()
+    for _ in range(12):
+        freezer.tick(timedelta(minutes=1))
+        kwh += 3.7 / 60
+        _energy(hass, kwh)
+        await coordinator.async_refresh()
+    assert coordinator.charge_factor is None
+
+
+async def test_falls_back_to_power_sensor_without_energy_meter(hass: HomeAssistant, freezer) -> None:
+    coordinator = await _charging_at_16a(hass, freezer)
+    hass.states.async_set(ENERGY, "unavailable")
+    freezer.tick(timedelta(minutes=1))
+    hass.states.async_set(POWER, "9936", {"unit_of_measurement": "W"})
+    await coordinator.async_refresh()
+    assert abs(coordinator.charge_factor - 9.936 / 11.04) < 1e-6
