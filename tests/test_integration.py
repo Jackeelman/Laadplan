@@ -1120,3 +1120,38 @@ async def test_falls_back_to_power_sensor_without_energy_meter(hass: HomeAssista
     hass.states.async_set(POWER, "9936", {"unit_of_measurement": "W"})
     await coordinator.async_refresh()
     assert abs(coordinator.charge_factor - 9.936 / 11.04) < 1e-6
+
+
+async def test_no_energy_learning_across_a_pause(hass: HomeAssistant, freezer) -> None:
+    """Review #14: switched off and on inside the window -> not learned."""
+    coordinator = await _charging_at_16a(hass, freezer)
+    hass.states.async_set("switch.iq_ev_charger_1219", "on")
+    freezer.tick(timedelta(minutes=1))
+    kwh = 1500.0
+    _energy(hass, kwh)
+    await coordinator.async_refresh()
+    for minute in range(1, 13):
+        freezer.tick(timedelta(minutes=1))
+        if minute == 4:
+            hass.states.async_set("switch.iq_ev_charger_1219", "off")
+        if minute == 7:
+            hass.states.async_set("switch.iq_ev_charger_1219", "on")
+        if not 4 <= minute < 7:
+            kwh += 10.7 / 60
+        _energy(hass, kwh)
+        await coordinator.async_refresh()
+    assert coordinator.charge_factor is None
+
+
+async def test_energy_sample_without_timezone(hass: HomeAssistant, freezer) -> None:
+    """Review #14: a naive sampled_at_utc must not break the update."""
+    coordinator = await _charging_at_16a(hass, freezer)
+    kwh = 1500.0
+    for _ in range(12):
+        freezer.tick(timedelta(minutes=1))
+        kwh += 10.7 / 60
+        naive = dt_util.utcnow().replace(tzinfo=None).isoformat()
+        hass.states.async_set(ENERGY, f"{kwh:.2f}", {"unit_of_measurement": "kWh", "sampled_at_utc": naive})
+        await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert coordinator.charge_factor is not None

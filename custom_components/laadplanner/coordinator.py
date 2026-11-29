@@ -572,10 +572,20 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if str(state.attributes.get("unit_of_measurement", "kWh")).lower() == "wh":
             value /= 1000
         when = dt_util.parse_datetime(str(state.attributes.get("sampled_at_utc") or ""))
+        if when is not None and when.tzinfo is None:
+            when = when.replace(tzinfo=dt_util.UTC)  # the name says UTC
         return (when or state.last_updated), value
 
     def _steady_for_learning(self, since: datetime) -> bool:
-        """Manual mode, charging, and the set current unchanged since ``since``."""
+        """Manual mode, charging, and nothing changed since ``since``.
+
+        Both the set current and the charger switch must be unchanged since
+        the window started: a pause of a few minutes inside a 10-minute
+        window would otherwise be learned as a car taking less.
+        """
+        switch = self._state(CONF_CHARGER_SWITCH)
+        if switch is not None and switch.last_changed > since:
+            return False
         return bool(
             self.charger_amps
             and self._amps_candidate == self.charger_amps
