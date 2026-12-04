@@ -1155,3 +1155,55 @@ async def test_energy_sample_without_timezone(hass: HomeAssistant, freezer) -> N
         await coordinator.async_refresh()
     assert coordinator.last_update_success
     assert coordinator.charge_factor is not None
+
+
+def _ems(hass: HomeAssistant, now_w: str, schedule: list[tuple[int, float]]) -> None:
+    """EMHASS-style deferrable load sensor: power now plus a schedule."""
+    start = dt_util.now().replace(second=0, microsecond=0)
+    start = start.replace(minute=start.minute - start.minute % 15)
+    items = [{"date": (start + timedelta(minutes=15 * q)).isoformat(), "p_deferrable0": str(w)}
+             for q, w in schedule]
+    hass.states.async_set("sensor.p_deferrable0", now_w,
+                          {"unit_of_measurement": "W", "deferrables_schedule": items})
+
+
+async def test_external_plan_switches_charger_on_and_off(hass: HomeAssistant, freezer) -> None:
+    entry = await _setup(hass)
+    _ems(hass, "11000.0", [(1, 11000.0), (2, 0.0), (3, 7920.0)])
+    on = async_mock_service(hass, "switch", "turn_on")
+    off = async_mock_service(hass, "switch", "turn_off")
+    coordinator = await _active(hass, entry, strategy="extern")
+    plan = hass.states.get("sensor.laadplanner_plan")
+    assert plan.state == "extern"
+    assert len(plan.attributes["kwartieren"]) == 3  # now, +1 and +3
+    assert len(on) == 1
+    hass.states.async_set("switch.iq_ev_charger_1219", "on")
+    freezer.tick(timedelta(minutes=5))
+    _ems(hass, "0.0", [(1, 0.0), (2, 7920.0)])
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.laadplanner_plan").attributes["nu_laden"] is False
+    assert len(off) == 1
+
+
+async def test_stale_external_plan_falls_back_to_own_plan(hass: HomeAssistant, freezer) -> None:
+    entry = await _setup(hass)
+    _ems(hass, "11000.0", [(1, 11000.0)])
+    freezer.tick(timedelta(hours=2))  # EMHASS stopped publishing
+    await _active(hass, entry, strategy="extern")
+    plan = hass.states.get("sensor.laadplanner_plan")
+    assert plan.state != "extern"
+    assert plan.attributes["reden"].startswith("Geen extern plan")
+
+
+async def test_external_on_off_helper(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.data, "external_plan_entity": "input_boolean.auto_laden"})
+    await hass.async_block_till_done()
+    entry = hass.config_entries.async_entries("laadplanner")[0]
+    hass.states.async_set("input_boolean.auto_laden", "on")
+    on = async_mock_service(hass, "switch", "turn_on")
+    await _active(hass, entry, strategy="extern")
+    assert hass.states.get("sensor.laadplanner_plan").state == "extern"
+    assert len(on) == 1

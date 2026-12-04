@@ -25,6 +25,7 @@ from .const import (
     CONF_CHARGER_POWER,
     CONF_CHARGER_SWITCH,
     CONF_EXPORT,
+    CONF_EXTERNAL,
     CONF_GREEN_OPTION,
     CONF_IMPORT,
     CONF_MANUAL_OPTION,
@@ -59,6 +60,7 @@ _ENTITY_FIELDS = {
     CONF_CAR_PAUSE: ["button"],
     CONF_CAR_START: ["button"],
     CONF_BATTERY_POWER: ["sensor"],
+    CONF_EXTERNAL: ["sensor", "binary_sensor", "input_boolean", "switch"],
 }
 
 

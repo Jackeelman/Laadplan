@@ -221,3 +221,27 @@ def test_topup_hysteresis():
     low = p.make_plan(base(solar_before_deadline_kwh=0.1 * need / 0.5,
                            prev_mode=p.MODE_SOLAR_TOPUP))
     assert low.mode == p.MODE_QUARTERS
+
+
+def test_external_follows_outside_quarters():
+    now = datetime(2026, 11, 12, 22, 7, tzinfo=TZ)
+    ems = [datetime(2026, 11, 12, 23, 30, tzinfo=TZ), datetime(2026, 11, 12, 23, 45, tzinfo=TZ),
+           datetime(2026, 11, 12, 21, 0, tzinfo=TZ)]  # an old quarter is dropped
+    plan = p.make_plan(base(now=now, strategy=p.STRATEGY_EXTERNAL, external_slots=ems))
+    assert plan.mode == p.MODE_EXTERNAL
+    assert plan.slots == ems[:2]
+    assert not plan.feasible  # 2 quarters for ~34 kWh is not enough
+    assert plan.charge_now(datetime(2026, 11, 12, 23, 31, tzinfo=TZ))
+    assert not plan.charge_now(now)
+
+
+def test_external_without_outside_plan_plans_itself():
+    plan = p.make_plan(base(strategy=p.STRATEGY_EXTERNAL, external_slots=None))
+    assert plan.mode in (p.MODE_QUARTERS, p.MODE_SOLAR_TOPUP, p.MODE_SOLAR)
+    assert plan.reason.startswith("Geen extern plan")
+
+
+def test_external_still_stops_at_target():
+    ems = [datetime(2026, 11, 12, 23, 30, tzinfo=TZ)]
+    plan = p.make_plan(base(soc_pct=85, strategy=p.STRATEGY_EXTERNAL, external_slots=ems))
+    assert plan.mode == p.MODE_IDLE

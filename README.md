@@ -39,6 +39,7 @@ Daarna: **Instellingen → Apparaten en diensten → Integratie toevoegen → La
 | Auto laatst vernieuwd (optioneel) | `sensor.fordpass_jouw_vin_lastrefresh` |
 | Auto: laden pauzeren / starten (optioneel) | `button.fordpass_jouw_vin_evpause` / `button.fordpass_jouw_vin_evstart` |
 | Vermogen thuisaccu (optioneel, W, + = ontladen) | `sensor.energy_battery_batterij_ontladen_batterij_laden_net_power` |
+| Extern plan (optioneel, voor strategie Extern) | `sensor.p_deferrable0` |
 
 Bij elke nieuwe versie maakt GitHub automatisch een release (bijvoorbeeld `v0.7.2`), zodat HACS het versienummer laat zien in plaats van een commitcode.
 
@@ -50,7 +51,7 @@ Bij elke nieuwe versie maakt GitHub automatisch een release (bijvoorbeeld `v0.7.
    - `Dynamisch aftrek teruglevering`: wat de leverancier van de terugleverprijs afhoudt.
    Zolang deze op 0 staan, kloppen de kostensensoren niet.
 2. **Doel-SoC** (80%) en **Klaar om** (07:00).
-3. **Strategie**: `Automatisch` kiest zelf tussen Groen, Groen + aanvullen en Kwartieren.
+3. **Strategie**: `Automatisch` kiest zelf tussen Groen, Groen + aanvullen en Kwartieren. `Extern` volgt het plan van een EMS (zie hieronder).
 4. **Pushmelding** (optioneel): vul bij Configureren onder *Meldingsdienst* je telefoon in, bv. `notify.mobile_app_eelphone`. Dan krijg je een melding als de auto niet wil laden. Zonder invulling komt de melding alleen in HA.
 
 ## Koppeling met Omnibattery
@@ -60,6 +61,26 @@ In Omnibattery bij het uitgesloten apparaat *IQ-lader*:
 - **Solar Surplus** aan: de accu wijkt voor de auto.
 - **Resterende vraag**: `sensor.laadplanner_resterende_vraag`.
 - **Aanwezigheid**: `binary_sensor.iq_ev_charger_1219_ingeplugd`.
+
+## Strategie Extern (samenwerken met een EMS)
+
+Met de strategie **Extern** bepaalt een energiemanagementsysteem (bijvoorbeeld EMHASS) **wanneer** de auto laadt. Laadplanner blijft de laadpaal zelf aansturen, met al zijn beveiligingen: de stopronde, de vastgelopen start, de FordPass-terugval, de doel-SoC en het opheffen van een pauze voor de deadline.
+
+- Vul bij Configureren onder *Extern plan* de entiteit in die het EMS bijwerkt:
+  - een **vermogenssensor** (W of kW): boven 0 betekent laden. Bij EMHASS is dat `sensor.p_deferrable0`, of de variant van je eigen scenario (bijvoorbeeld `sensor.dyn_p_deferrable0` of `sensor.vast_p_deferrable0`).
+  - of een **aan/uit-entiteit** (`input_boolean`, `binary_sensor`, `switch`).
+- Heeft de sensor een attribuut `deferrables_schedule` (EMHASS), dan neemt hij ook de komende kwartieren over. Die staan dan in `sensor.laadplanner_plan` en `sensor.laadplanner_volgende_start`. EMHASS-stappen van 30 of 60 minuten worden opgedeeld in kwartieren.
+- De toestand van de sensor zelf bepaalt altijd het huidige kwartier.
+- **Terugval:** is het externe plan er niet, onbeschikbaar, of is een plan met een schema langer dan een uur niet ververst (EMS draait niet meer), dan plant Laadplanner zelf, net als bij `Automatisch`. De reden begint dan met "Geen extern plan".
+- Is de doel-SoC bereikt, dan laadt hij niet verder, ook als het EMS dat nog wel plant.
+- Is het externe plan te krap voor het doel vóór de deadline, dan staat `haalbaar` op false. Hij vult dan **niet** zelf aan: het EMS beslist.
+- Geef het EMS het laadvermogen waarmee Laadplanner rekent (attribuut `laadvermogen_kw` van `sensor.laadplanner_plan`) en de resterende vraag (`sensor.laadplanner_resterende_vraag`).
+
+## Wie stuurt wat
+
+- **Home Assistant** regelt de vermogens: laadpaal (Laadplanner), thuisaccu (Omnibattery) en een eventueel EMS.
+- **Homey** regelt de verwarming (warmtepomp).
+- SlimLaden staat niet meer op Homey. Houd het zo: nooit twee systemen tegelijk aan de laadpaal, de accu of de warmtepomp.
 
 ## Entiteiten
 
@@ -71,7 +92,7 @@ In Omnibattery bij het uitgesloten apparaat *IQ-lader*:
 | `sensor.laadplanner_kosten_vast_vandaag` / `_maand` | Werkelijk verbruik × vast tarief |
 | `sensor.laadplanner_kosten_dynamisch_vandaag` / `_maand` | Zelfde verbruik × dynamische prijs |
 | `sensor.laadplanner_verschil_dynamisch_maand` | Wat dynamisch deze maand had gescheeld (positief = dynamisch goedkoper) |
-| `select.laadplanner_strategie`, `select.laadplanner_contract` | Instellingen |
+| `select.laadplanner_strategie`, `select.laadplanner_contract` | Instellingen (strategie: automatisch, zon, kwartieren, direct, extern) |
 | `number.laadplanner_doel_soc`, `time.laadplanner_deadline` | Doel en deadline |
 | `time.laadplanner_laden_vanaf` | Vanaf hoe laat 's nachts geladen mag worden (standaard 00:00) |
 | `switch.laadplanner_sturing_actief` | Uit = schaduwmodus |
@@ -87,7 +108,7 @@ De module houdt de Home Assistant-database en het log klein:
 
 ## Overstappen naar sturen (fase 3)
 
-Eerst de EV-sturing in SlimLaden op Homey uitzetten (bijvoorbeeld de Homey-flow die de laadpaal stuurt uitschakelen), dan pas `switch.laadplanner_sturing_actief` aan. Nooit twee systemen tegelijk aan de laadpaal of de accu's.
+SlimLaden staat niet meer op Homey, dus er is geen ander systeem meer dat de laadpaal stuurt. Controleer alleen nog dat er geen Homey-flow of HA-automatisering de paal schakelt, en zet dan `switch.laadplanner_sturing_actief` aan. Nooit twee systemen tegelijk aan de laadpaal of de accu's.
 
 ## Aan- en uitzetten van de laadpaal
 

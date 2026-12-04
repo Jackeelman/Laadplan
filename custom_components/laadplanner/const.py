@@ -31,6 +31,8 @@ LEARN_MIN_RATIO = 0.5        # below this share: one phase or safety limit, don'
 ENERGY_WINDOW_S = 600        # learn from the charger's kWh meter over at least this long
 ENERGY_MAX_GAP_S = 1800      # ... and start over when samples are further apart
 ENERGY_WEIGHT = 0.3          # a 10-minute kWh average is worth more than one power reading
+EXTERNAL_MAX_AGE_S = 3600    # an outside plan with a schedule older than this is stale
+EXTERNAL_ON_ABOVE = 0.05     # outside planner's power (W or kW) above this: charge
 KEEP_RUNNING_GAP_S = 1800    # keep charging up to the next planned quarter if this close
 VIN_PLACEHOLDER = "jouw_vin"
 
@@ -61,6 +63,7 @@ CONF_CHARGER_SAFE = "charger_safe_limit_entity"
 CONF_CAR_PAUSE = "car_pause_entity"
 CONF_CAR_START = "car_start_entity"
 CONF_BATTERY_POWER = "battery_power_entity"
+CONF_EXTERNAL = "external_plan_entity"
 CONF_CAPACITY = "capacity_kwh"
 CONF_GREEN_OPTION = "green_option"
 CONF_MANUAL_OPTION = "manual_option"
@@ -78,6 +81,7 @@ OPTIONAL_ENTITIES = (
     "car_pause_entity",
     "car_start_entity",
     "battery_power_entity",
+    "external_plan_entity",
 )
 
 DEFAULTS = {
@@ -100,6 +104,7 @@ DEFAULTS = {
     CONF_BATTERY_POWER: "sensor.energy_battery_batterij_ontladen_batterij_laden_net_power",
     CONF_CAR_STATUS: "sensor.fordpass_jouw_vin_elvehcharging",
     CONF_CAR_REFRESH: "sensor.fordpass_jouw_vin_lastrefresh",
+    CONF_EXTERNAL: "sensor.p_deferrable0",
     CONF_CAPACITY: 77.0,
     CONF_GREEN_OPTION: "Groen",
     CONF_MANUAL_OPTION: "Handmatig",

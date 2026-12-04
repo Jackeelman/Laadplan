@@ -33,6 +33,8 @@ from .const import (
     ENERGY_MAX_GAP_S,
     ENERGY_WEIGHT,
     ENERGY_WINDOW_S,
+    EXTERNAL_MAX_AGE_S,
+    EXTERNAL_ON_ABOVE,
     KEEP_RUNNING_GAP_S,
     START_STUCK_RETRY_S,
     START_STUCK_S,
@@ -60,6 +62,7 @@ from .const import (
     CONF_CHARGER_POWER,
     CONF_CHARGER_SWITCH,
     CONF_EXPORT,
+    CONF_EXTERNAL,
     CONF_GREEN_OPTION,
     CONF_IMPORT,
     CONF_MANUAL_OPTION,
@@ -151,6 +154,68 @@ def parse_prices(state: State | None) -> list[pl.PriceSlot]:
             end = start + timedelta(hours=1)
         slots.append(pl.PriceSlot(start, end, price))
     return slots
+
+
+def parse_external(state: State | None, now: datetime) -> list[datetime] | None:
+    """Read the quarters an outside planner (EMS) wants the car to charge in.
+
+    Accepts an on/off entity (input_boolean, binary_sensor, switch) or a
+    power sensor (W or kW, above ~0 means charge). A schedule in the
+    attribute ``deferrables_schedule`` (EMHASS: a list of
+    ``{"date": ..., "<name>": power}``) gives the coming quarters as well.
+    The state itself always decides the current quarter. Returns None when
+    there is no usable plan: missing, unavailable, or a schedule that was
+    not refreshed for an hour (the EMS stopped running).
+    """
+    if state is None or state.state in _BAD:
+        return None
+    schedule = state.attributes.get("deferrables_schedule")
+    if schedule and (now - state.last_updated).total_seconds() > EXTERNAL_MAX_AGE_S:
+        return None
+    on_now = _external_on(state.state)
+    if on_now is None:
+        return None
+
+    points: list[tuple[datetime, bool]] = []
+    for item in schedule or []:
+        if not isinstance(item, dict):
+            continue
+        start = _as_dt(item.get("date"))
+        values = [v for k, v in item.items() if k != "date"]
+        on = _external_on(values[0]) if values else None
+        if start is not None and on is not None:
+            points.append((start, on))
+    points.sort()
+    slots: set[datetime] = set()
+    for i, (start, on) in enumerate(points):
+        if not on:
+            continue
+        # EMHASS may plan per 30 or 60 minutes: cover every quarter up to the
+        # next point (at most an hour).
+        end = points[i + 1][0] if i + 1 < len(points) else start + pl.QUARTER
+        end = min(end, start + timedelta(hours=1))
+        moment = pl.floor_quarter(start)
+        while moment < end:
+            slots.add(moment)
+            moment += pl.QUARTER
+    current = pl.floor_quarter(now)
+    if on_now:
+        slots.add(current)
+    else:
+        slots.discard(current)
+    return sorted(slots)
+
+
+def _external_on(value: Any) -> bool | None:
+    text = str(value).strip().lower()
+    if text in ("on", "true"):
+        return True
+    if text in ("off", "false"):
+        return False
+    try:
+        return float(text) > EXTERNAL_ON_ABOVE
+    except ValueError:
+        return None
 
 
 def _as_dt(value: Any) -> datetime | None:
@@ -662,6 +727,7 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             night_start=self._night_start_time(),
             night_end=self._deadline_time(),
             prev_mode=self.plan.mode if self.plan is not None else None,
+            external_slots=parse_external(self._state(CONF_EXTERNAL), now),
         )
 
     # -- simulation -----------------------------------------------------------
