@@ -19,6 +19,7 @@ from . import LaadplannerConfigEntry
 from .entity import LaadplannerEntity
 from .planner import (
     MODE_DIRECT,
+    MODE_EXTERNAL,
     MODE_IDLE,
     MODE_PREVIEW,
     MODE_QUARTERS,
@@ -57,7 +58,8 @@ SENSORS = (
     PlannerSensorDescription(
         key="plan",
         device_class=SensorDeviceClass.ENUM,
-        options=[MODE_IDLE, MODE_PREVIEW, MODE_SOLAR, MODE_SOLAR_TOPUP, MODE_QUARTERS, MODE_DIRECT],
+        options=[MODE_IDLE, MODE_PREVIEW, MODE_SOLAR, MODE_SOLAR_TOPUP, MODE_QUARTERS, MODE_DIRECT,
+                 MODE_EXTERNAL],
         value=lambda d: d["plan"].mode,
     ),
     PlannerSensorDescription(

@@ -19,7 +19,9 @@ STRATEGY_AUTO = "automatisch"
 STRATEGY_SOLAR = "zon"
 STRATEGY_QUARTERS = "kwartieren"
 STRATEGY_DIRECT = "direct"
-STRATEGIES = [STRATEGY_AUTO, STRATEGY_SOLAR, STRATEGY_QUARTERS, STRATEGY_DIRECT]
+STRATEGY_EXTERNAL = "extern"  # follow the quarters of an outside planner (EMS)
+STRATEGIES = [STRATEGY_AUTO, STRATEGY_SOLAR, STRATEGY_QUARTERS, STRATEGY_DIRECT,
+              STRATEGY_EXTERNAL]
 
 CONTRACT_FIXED = "vast"
 CONTRACT_DYNAMIC = "dynamisch"
@@ -30,6 +32,7 @@ MODE_SOLAR = "zon"            # charger in green mode, follows surplus itself
 MODE_SOLAR_TOPUP = "zon_aanvullen"  # green by day, top up in chosen quarters
 MODE_QUARTERS = "kwartieren"  # charge only in chosen quarters
 MODE_DIRECT = "direct"        # charge now until target
+MODE_EXTERNAL = "extern"      # charge in the quarters an outside planner chose
 MODE_PREVIEW = "voorlopig"    # car not plugged in: plan shown, never steered
 
 # Sun share of the need to start topping up, and to keep topping up.
@@ -68,6 +71,9 @@ class PlanInput:
     fallback_kwh: float = 10.0  # used when the SoC is unknown
     car_done: bool = False      # the car itself reports charging completed
     prev_mode: str | None = None  # mode of the previous plan (for hysteresis)
+    # Quarters an outside planner (EMS) wants the car to charge in; None when
+    # there is no usable outside plan (not set up, unavailable or stale).
+    external_slots: list[datetime] | None = None
 
 
 @dataclass
@@ -86,7 +92,7 @@ class Plan:
         """True if the charger should be on at ``now`` (quarter modes)."""
         if self.mode == MODE_DIRECT:
             return self.needed_kwh > 0
-        if self.mode not in (MODE_QUARTERS, MODE_SOLAR_TOPUP):
+        if self.mode not in (MODE_QUARTERS, MODE_SOLAR_TOPUP, MODE_EXTERNAL):
             return False
         current = floor_quarter(now)
         return current in self.slots
@@ -242,6 +248,14 @@ def make_plan(inp: PlanInput) -> Plan:
     if inp.strategy == STRATEGY_DIRECT:
         return Plan(MODE_DIRECT, needed, quarters, [], "Direct laden tot het doel")
 
+    if inp.strategy == STRATEGY_EXTERNAL:
+        if inp.external_slots is not None:
+            return external_plan(inp, needed, quarters)
+        # No usable outside plan: never leave the car without a plan, fall
+        # back to planning ourselves.
+        own = make_plan(replace(inp, strategy=STRATEGY_AUTO))
+        return replace(own, reason=f"Geen extern plan beschikbaar, zelf gepland: {own.reason}")
+
     surplus = max(0.0, inp.solar_before_deadline_kwh) * inp.solar_surplus_factor
     candidates = candidate_quarters(inp.now, inp.deadline)
 
@@ -302,6 +316,25 @@ def make_plan(inp: PlanInput) -> Plan:
         feasible=feasible,
         expected_surplus_kwh=surplus,
     )
+
+
+def external_plan(inp: PlanInput, needed: float, quarters: int) -> Plan:
+    """Follow the quarters an outside planner (EMS) chose.
+
+    Only the timing comes from outside. The target, the deadline restart of
+    a paused car and every safety check of the charger stay with us.
+    """
+    current = floor_quarter(inp.now)
+    slots = sorted({s for s in inp.external_slots or [] if s >= current})
+    before = [s for s in slots if s < inp.deadline]
+    feasible = len(before) >= quarters
+    reason = (f"Extern plan (EMS): {len(slots)} kwartieren, "
+              f"{len(before)} voor de deadline, {quarters} nodig voor {needed:.1f} kWh")
+    if not slots:
+        reason = f"Extern plan (EMS): nu geen laadkwartieren ({needed:.1f} kWh nodig)"
+    elif not feasible:
+        reason += " — niet genoeg voor het doel"
+    return Plan(MODE_EXTERNAL, needed, quarters, slots, reason, feasible=feasible)
 
 
 def solar_share_before(deadline: datetime, now: datetime,
