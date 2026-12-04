@@ -170,7 +170,9 @@ def parse_external(state: State | None, now: datetime) -> list[datetime] | None:
     if state is None or state.state in _BAD:
         return None
     schedule = state.attributes.get("deferrables_schedule")
-    if schedule and (now - state.last_updated).total_seconds() > EXTERNAL_MAX_AGE_S:
+    # last_reported, not last_updated: EMHASS republishes the same plan every
+    # run, and HA only moves last_updated when the state or attributes change.
+    if schedule and (now - state.last_reported).total_seconds() > EXTERNAL_MAX_AGE_S:
         return None
     on_now = _external_on(state.state)
     if on_now is None:
@@ -181,8 +183,14 @@ def parse_external(state: State | None, now: datetime) -> list[datetime] | None:
         if not isinstance(item, dict):
             continue
         start = _as_dt(item.get("date"))
-        values = [v for k, v in item.items() if k != "date"]
-        on = _external_on(values[0]) if values else None
+        # The value sits under the entity's own object id (p_deferrable0,
+        # dyn_p_deferrable0, ...); otherwise take the first non-date value.
+        if state.object_id in item:
+            value = item[state.object_id]
+        else:
+            values = [v for k, v in item.items() if k != "date"]
+            value = values[0] if values else None
+        on = _external_on(value) if value is not None else None
         if start is not None and on is not None:
             points.append((start, on))
     points.sort()

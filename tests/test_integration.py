@@ -1207,3 +1207,29 @@ async def test_external_on_off_helper(hass: HomeAssistant) -> None:
     await _active(hass, entry, strategy="extern")
     assert hass.states.get("sensor.laadplanner_plan").state == "extern"
     assert len(on) == 1
+
+
+async def test_unchanged_external_plan_is_not_stale(hass: HomeAssistant, freezer) -> None:
+    """Review #16: EMHASS republishes the same plan; HA then only moves last_reported."""
+    entry = await _setup(hass)
+    _ems(hass, "11000.0", [(1, 11000.0), (2, 11000.0)])
+    coordinator = await _active(hass, entry, strategy="extern")
+    state = hass.states.get("sensor.p_deferrable0")
+    for _ in range(14):  # 70 minutes of the same plan
+        freezer.tick(timedelta(minutes=5))
+        hass.states.async_set("sensor.p_deferrable0", state.state, dict(state.attributes))
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+    assert hass.states.get("sensor.p_deferrable0").last_updated == state.last_updated
+    assert hass.states.get("sensor.laadplanner_plan").state == "extern"
+
+
+async def test_external_schedule_reads_own_object_id(hass: HomeAssistant) -> None:
+    """Review #16: take the value under the entity's object id, not the first key."""
+    entry = await _setup(hass)
+    start = dt_util.now().replace(second=0, microsecond=0)
+    nxt = (start + timedelta(minutes=15)).isoformat()
+    hass.states.async_set("sensor.p_deferrable0", "0.0", {"deferrables_schedule": [
+        {"date": nxt, "p_deferrable1": "11000.0", "p_deferrable0": "0.0"}]})
+    await _active(hass, entry, strategy="extern")
+    assert hass.states.get("sensor.laadplanner_plan").attributes["kwartieren"] == []

@@ -74,6 +74,7 @@ Met de strategie **Extern** bepaalt een energiemanagementsysteem (bijvoorbeeld E
 - **Terugval:** is het externe plan er niet, onbeschikbaar, of is een plan met een schema langer dan een uur niet ververst (EMS draait niet meer), dan plant Laadplanner zelf, net als bij `Automatisch`. De reden begint dan met "Geen extern plan".
 - Is de doel-SoC bereikt, dan laadt hij niet verder, ook als het EMS dat nog wel plant.
 - Is het externe plan te krap voor het doel vóór de deadline, dan staat `haalbaar` op false. Hij vult dan **niet** zelf aan: het EMS beslist.
+- Laadplanner laadt altijd op het volle ingestelde vermogen (bij 16 A drie fasen circa 11 kW), nooit op een deel ervan. Stel de deferrable load in EMHASS daarom in als **semi-continuous** (`set_deferrable_load_single_constant` / `treat_deferrable_load_as_semi_cont` aan), met als nominaal vermogen het `laadvermogen_kw` van Laadplanner. Anders plant EMHASS bijvoorbeeld 4 kW, terwijl de auto 11 kW neemt.
 - Geef het EMS het laadvermogen waarmee Laadplanner rekent (attribuut `laadvermogen_kw` van `sensor.laadplanner_plan`) en de resterende vraag (`sensor.laadplanner_resterende_vraag`).
 
 ## Wie stuurt wat
