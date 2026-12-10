@@ -12,6 +12,7 @@ Eigen EV-module voor Home Assistant, naast Omnibattery. Plant wanneer de auto la
 - Schakelt de paal hooguit eens per 2 minuten.
 - **Laadgrens van de auto:** meldt de auto `COMPLETED` terwijl hij aangesloten is, dan geldt hij als vol, ook als de doel-SoC hoger staat of de SoC-sensor nog achterloopt. De resterende vraag gaat dan naar 0. Zet de laadgrens in de auto dus gelijk aan of hoger dan de doel-SoC als je tot het doel wilt laden. Een `COMPLETED` telt alleen als FordPass **na het aansluiten** ververst is; een oude melding van de vorige laadbeurt wordt genegeerd. Bij twijfel (bijv. net na een herstart van HA) plant hij gewoon laden.
 - Is het doel bereikt terwijl de paal op `Handmatig` laadt, dan zet hij de paal uit. Op `Groen` laat hij de paal met rust.
+- **Met de hand aangezet:** zet iemand de laadpaal-schakelaar zelf aan (dashboard, HA-app), dan laat de Laadplanner hem aan, ook als het plan nu niet laadt. Dat duurt tot het doel bereikt is (dan zet hij de paal uit), de auto losgekoppeld wordt of iemand de schakelaar weer uitzet. Het attribuut `handmatig_aan` van `sensor.laadplanner_plan` laat zien dat dit loopt. Alleen een bediening door een persoon telt; een automatisering die de paal aanzet niet (die heeft geen gebruiker).
 - Het vermogen van de paal komt traag uit de Enphase-cloud; dat wordt alleen gebruikt om het gemiddelde laadvermogen te leren.
 
 ## Installeren

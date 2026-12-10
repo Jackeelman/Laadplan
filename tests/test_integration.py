@@ -1233,3 +1233,97 @@ async def test_external_schedule_reads_own_object_id(hass: HomeAssistant) -> Non
         {"date": nxt, "p_deferrable1": "11000.0", "p_deferrable0": "0.0"}]})
     await _active(hass, entry, strategy="extern")
     assert hass.states.get("sensor.laadplanner_plan").attributes["kwartieren"] == []
+
+
+async def _by_hand(hass, service, user_id="persoon"):
+    """A person taps the charger switch on a dashboard."""
+    from homeassistant.core import Context
+    await hass.services.async_call(
+        "switch", service, {"entity_id": "switch.iq_ev_charger_1219"},
+        blocking=True, context=Context(user_id=user_id))
+    await hass.async_block_till_done()
+
+
+async def _ems_waiting(hass, freezer):
+    """Extern plan with nothing now (9-12 evening: EMHASS planned 00:30)."""
+    entry = await _setup(hass)
+    _ems(hass, "0.0", [(1, 0.0), (8, 10400.0)])
+    on = async_mock_service(hass, "switch", "turn_on")
+    off = async_mock_service(hass, "switch", "turn_off")
+    coordinator = await _active(hass, entry, strategy="extern")
+    assert hass.states.get("sensor.laadplanner_plan").attributes["nu_laden"] is False
+    return coordinator, on, off
+
+
+async def test_switched_on_by_hand_stays_on(hass: HomeAssistant, freezer) -> None:
+    """9-12: switched on by hand at 22:28, switched off by us at 22:30."""
+    coordinator, on, off = await _ems_waiting(hass, freezer)
+    await _by_hand(hass, "turn_on")
+    hass.states.async_set("switch.iq_ev_charger_1219", "on")
+    for _ in range(10):
+        freezer.tick(timedelta(minutes=1))
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+    assert off == []
+    assert hass.states.get("sensor.laadplanner_plan").attributes["handmatig_aan"] is True
+
+
+async def test_switched_on_by_hand_stops_at_target(hass: HomeAssistant, freezer) -> None:
+    coordinator, on, off = await _ems_waiting(hass, freezer)
+    await _by_hand(hass, "turn_on")
+    hass.states.async_set("switch.iq_ev_charger_1219", "on")
+    freezer.tick(timedelta(minutes=1))
+    hass.states.async_set("sensor.fordpass_jouw_vin_soc", "85")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert len(off) == 1
+    assert coordinator.manual_on_at is None
+
+
+async def test_switched_on_by_hand_ends_when_unplugged(hass: HomeAssistant, freezer) -> None:
+    coordinator, on, off = await _ems_waiting(hass, freezer)
+    await _by_hand(hass, "turn_on")
+    hass.states.async_set("binary_sensor.iq_ev_charger_1219_ingeplugd", "off")
+    freezer.tick(timedelta(minutes=1))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert coordinator.manual_on_at is None
+    # Next plug-in follows the plan again.
+    hass.states.async_set("binary_sensor.iq_ev_charger_1219_ingeplugd", "on")
+    hass.states.async_set("switch.iq_ev_charger_1219", "on")
+    freezer.tick(timedelta(minutes=3))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert len(off) == 1
+
+
+async def test_switched_off_by_hand_ends_manual_charge(hass: HomeAssistant, freezer) -> None:
+    coordinator, on, off = await _ems_waiting(hass, freezer)
+    await _by_hand(hass, "turn_on")
+    assert coordinator.manual_on_at is not None
+    await _by_hand(hass, "turn_off")
+    assert coordinator.manual_on_at is None
+
+
+async def test_automation_switching_on_is_not_by_hand(hass: HomeAssistant, freezer) -> None:
+    """Calls without a user (our own, automations) never count as manual."""
+    coordinator, on, off = await _ems_waiting(hass, freezer)
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": "switch.iq_ev_charger_1219"}, blocking=True)
+    await hass.async_block_till_done()
+    assert coordinator.manual_on_at is None
+    hass.states.async_set("switch.iq_ev_charger_1219", "on")
+    freezer.tick(timedelta(minutes=3))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert len(off) == 1
+
+
+async def test_other_switch_by_hand_is_ignored(hass: HomeAssistant, freezer) -> None:
+    coordinator, on, off = await _ems_waiting(hass, freezer)
+    from homeassistant.core import Context
+    await hass.services.async_call(
+        "switch", "turn_on", {"entity_id": "switch.iets_anders"},
+        blocking=True, context=Context(user_id="persoon"))
+    await hass.async_block_till_done()
+    assert coordinator.manual_on_at is None

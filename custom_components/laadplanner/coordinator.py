@@ -8,8 +8,13 @@ import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant, State
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
@@ -311,6 +316,12 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._sim_shown: dict[str, Any] = {}
         self._sim_shown_quarter: datetime | None = None
         self._steer_failing = False
+        # A person switched the charger on by hand (dashboard, app): leave it
+        # on until the car is unplugged, the target is reached or the person
+        # switches it off again (9-12: switched on at 22:28 and 00:09, both
+        # times switched off again by us within two minutes because the EMS
+        # plan had nothing until 00:30).
+        self.manual_on_at: datetime | None = None
         self.plan: pl.Plan | None = None
         self.data_deadline: datetime | None = None
 
@@ -333,6 +344,49 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _state(self, key: str) -> State | None:
         entity_id = self.conf(key)
         return self.hass.states.get(entity_id) if entity_id else None
+
+    # -- manual override ------------------------------------------------------
+
+    @callback
+    def async_on_service_call(self, event: Event) -> None:
+        """Notice a person switching the charger by hand.
+
+        Only calls with a user in their context count: the planner's own
+        commands and automations carry none.
+        """
+        data = event.data
+        service = data.get("service")
+        if (data.get("domain") not in ("switch", "homeassistant")
+                or service not in ("turn_on", "turn_off", "toggle")
+                or event.context.user_id is None):
+            return
+        entity_id = self.conf(CONF_CHARGER_SWITCH)
+        targets = (data.get("service_data") or {}).get(ATTR_ENTITY_ID)
+        if isinstance(targets, str):
+            targets = [targets]
+        if not entity_id or entity_id not in (targets or []):
+            return
+        if service == "toggle":
+            state = self.hass.states.get(entity_id)
+            on = not (state is not None and state.state == STATE_ON)
+        else:
+            on = service == "turn_on"
+        if on:
+            if self.manual_on_at is None:
+                _LOGGER.info("Laadplanner: laadpaal met de hand aangezet; "
+                             "ik laat hem aan tot de auto vol of losgekoppeld is")
+            self.manual_on_at = dt_util.now()
+            # Our own earlier stop no longer applies to this charge.
+            self._commanded = None
+            self._off_sends = 0
+            self._want_on_since = None
+        elif self.manual_on_at is not None:
+            self._end_manual("met de hand uitgezet")
+
+    def _end_manual(self, reason: str) -> None:
+        if self.manual_on_at is not None:
+            _LOGGER.info("Laadplanner: handmatig laden voorbij (%s)", reason)
+        self.manual_on_at = None
 
     # -- persistence ----------------------------------------------------------
 
@@ -430,6 +484,7 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "charger_amps": self.charger_amps,
             "charger_phases": self.charger_phases,
             "car_paused": self.car_paused_by_us,
+            "manual_on": self.manual_on_at is not None,
             "solar_before_deadline": plan_input.solar_before_deadline_kwh,
             "prices_known": len(prices),
             "sim": self._sim_shown,
@@ -833,6 +888,8 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.car_paused_by_us and not self._plugged():
             # Unplugged: a pause belongs to the charging session that ended.
             self._clear_car_pause("auto losgekoppeld")
+        if self.manual_on_at is not None and not self._plugged():
+            self._end_manual("auto losgekoppeld")
         if (self.car_paused_by_us and plan.needed_kwh > 0
                 and self.data_deadline is not None
                 and (self.data_deadline - now).total_seconds() <= CAR_FINAL_RESTART_S):
@@ -847,6 +904,17 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._want_on_since = None
         if plan.mode == pl.MODE_PREVIEW:
             return
+        if self.manual_on_at is not None:
+            if plan.mode == pl.MODE_IDLE:
+                self._end_manual("doel bereikt")  # and stop below
+            else:
+                # Switched on by hand: the person wants to charge now, not
+                # at the planned quarters. Don't stop it and don't change
+                # the mode (that would stop it as well).
+                self._want_on_since = None
+                if self.car_paused_by_us:
+                    await self._press_car_start(now)
+                return
         if plan.mode == pl.MODE_IDLE:
             # Target reached while plugged in: stop a manual charge that the
             # planner started, otherwise it would charge past the target.
