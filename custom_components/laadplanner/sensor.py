@@ -114,6 +114,7 @@ class PlannerSensor(LaadplannerEntity, SensorEntity):
             "laadstroom_a",
             "fasen",
             "auto_gepauzeerd",
+            "handmatig_aan",
             "bekende_prijzen",
             "sturing_actief",
             "kwh_zonder_prijs",
@@ -156,6 +157,7 @@ class PlannerSensor(LaadplannerEntity, SensorEntity):
                 "laadstroom_a": data["charger_amps"],
                 "fasen": data["charger_phases"],
                 "auto_gepauzeerd": data["car_paused"],
+                "handmatig_aan": data.get("manual_on", False),
                 "bekende_prijzen": data["prices_known"],
                 "sturing_actief": bool(self.coordinator.settings.get("active")),
             }
