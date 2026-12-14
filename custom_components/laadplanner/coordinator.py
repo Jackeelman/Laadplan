@@ -14,9 +14,10 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.core import Event, HomeAssistant, State, callback
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
@@ -43,6 +44,7 @@ from .const import (
     EXTERNAL_MAX_AGE_S,
     EXTERNAL_ON_ABOVE,
     KEEP_RUNNING_GAP_S,
+    LIVE_POWER_MAX_AGE_S,
     START_STUCK_RETRY_S,
     START_STUCK_S,
     START_STUCK_TRIES,
@@ -118,6 +120,20 @@ def _float(state: State | None) -> float | None:
         return float(state.state)
     except (TypeError, ValueError):
         return None
+
+
+def _power_kw(state: State | None) -> float | None:
+    """A power sensor's value in kW (W unless the unit says kW)."""
+    value = _float(state)
+    if value is None or state is None:
+        return None
+    unit = str(state.attributes.get("unit_of_measurement", "W")).lower()
+    return value if unit == "kw" else value / 1000
+
+
+def _shows_charging(state: State | None) -> bool:
+    kw = _power_kw(state)
+    return kw is not None and kw >= 1.0
 
 
 def parse_prices(state: State | None) -> list[pl.PriceSlot]:
@@ -498,6 +514,7 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "solar_before_deadline": plan_input.solar_before_deadline_kwh,
             "prices_known": len(prices),
             "sim": self._sim_shown,
+            "power_live": self._power_is_live(now),
         }
 
     def _keep_running(self, plan: pl.Plan, now: datetime) -> pl.Plan:
@@ -665,14 +682,12 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._learn_from_energy():
             return
         state = self._state(CONF_CHARGER_POWER)
-        value = _float(state)
-        if value is None or state is None:
+        kw = _power_kw(state)
+        if kw is None or state is None:
             return
         if state.last_updated == self._last_power_update:
             return
         self._last_power_update = state.last_updated
-        unit = str(state.attributes.get("unit_of_measurement", "W")).lower()
-        kw = value if unit == "kw" else value / 1000
         if kw < 1.0:  # not charging
             return
         set_kw = self._set_power_kw()
@@ -1056,12 +1071,56 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     def _power_shows_charging(self) -> bool:
+        return _shows_charging(self._state(CONF_CHARGER_POWER))
+
+    def _power_is_live(self, now: datetime) -> bool:
+        """The charger power comes from the charger itself, not the cloud.
+
+        With "MQTT readings" on (enphase_ev 5.8), the same power sensor
+        carries the charger's own reading every ~30 s while charging
+        (method ``charger_mqtt``). Without fresh MQTT data it falls back to
+        the slow cloud estimate (~5 min), and then all cloud workarounds
+        stay as they were.
+        """
         state = self._state(CONF_CHARGER_POWER)
-        value = _float(state)
-        if value is None or state is None:
+        if state is None or state.state in _BAD:
             return False
-        unit = str(state.attributes.get("unit_of_measurement", "W")).lower()
-        return (value if unit == "kw" else value / 1000) >= 1.0
+        if state.attributes.get("method") != "charger_mqtt":
+            return False
+        when = dt_util.parse_datetime(str(state.attributes.get("sampled_at_utc") or ""))
+        if when is None:
+            when = state.last_updated
+        elif when.tzinfo is None:
+            when = when.replace(tzinfo=dt_util.UTC)
+        return (now - when).total_seconds() <= LIVE_POWER_MAX_AGE_S
+
+    @callback
+    def async_track_charger(self) -> CALLBACK_TYPE:
+        """Recalculate as soon as the charger starts, stops or switches.
+
+        The minute timer stays; this only reacts sooner when the charger's
+        power crosses 1 kW or its switch changes. With live (MQTT) readings
+        a start or stop is then confirmed within seconds. The coordinator's
+        debouncer keeps it to one run per 10 seconds at most.
+        """
+        entities = [e for e in (self.conf(CONF_CHARGER_POWER), self.conf(CONF_CHARGER_SWITCH)) if e]
+        if not entities:
+            return lambda: None
+
+        @callback
+        def _changed(event: Event) -> None:
+            old = event.data.get("old_state")
+            new = event.data.get("new_state")
+            if new is None:
+                return
+            if event.data.get("entity_id") == self.conf(CONF_CHARGER_POWER):
+                if _shows_charging(old) == _shows_charging(new):
+                    return
+            elif old is not None and old.state == new.state:
+                return
+            self.hass.async_create_task(self.async_request_refresh())
+
+        return async_track_state_change_event(self.hass, entities, _changed)
 
     def _car_says_charging(self) -> bool:
         """True if the car reports charging, with data newer than the start
@@ -1373,7 +1432,10 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if (self._last_pause_press is not None
                 and (now - self._last_pause_press).total_seconds() < CAR_PAUSE_REPEAT_S):
             return
-        if self._battery_kw() is not None:
+        if self._power_is_live(now) and self._power_shows_charging():
+            # the charger's own live reading (MQTT), not the lagging cloud
+            proof = True
+        elif self._battery_kw() is not None:
             # battery known: corrected P1 is a signal of its own
             proof = self._car_says_charging() or self._p1_shows_charging_continues()
         else:

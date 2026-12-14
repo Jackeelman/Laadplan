@@ -21,6 +21,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LaadplannerConfigEntry) 
     entry.runtime_data = coordinator
     entry.async_on_unload(
         hass.bus.async_listen(EVENT_CALL_SERVICE, coordinator.async_on_service_call))
+    entry.async_on_unload(coordinator.async_track_charger())
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True

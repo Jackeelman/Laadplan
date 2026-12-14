@@ -35,6 +35,7 @@ SOC_ESTIMATE_MARGIN = 0.95   # count charged kWh a bit low between car updates: 
 SOC_HISTORY_S = 4 * 3600     # keep the charger's kWh readings this long to look back to the car's update
 EXTERNAL_MAX_AGE_S = 3600    # an outside plan with a schedule older than this is stale
 EXTERNAL_ON_ABOVE = 0.05     # outside planner's power (W or kW) above this: charge
+LIVE_POWER_MAX_AGE_S = 120    # a charger reading via MQTT this fresh counts as live
 KEEP_RUNNING_GAP_S = 1800    # keep charging up to the next planned quarter if this close
 VIN_PLACEHOLDER = "jouw_vin"
 

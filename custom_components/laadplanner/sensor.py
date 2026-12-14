@@ -165,6 +165,9 @@ class PlannerSensor(LaadplannerEntity, SensorEntity):
                 "soc_auto": data.get("soc_car"),
                 "soc_geschat": data.get("soc_estimate"),
                 "bekende_prijzen": data["prices_known"],
+                # snel: the charger's own reading via MQTT (~30 s);
+                # cloud: the Enphase cloud estimate (~5 min).
+                "laadpaalmeting": "snel" if data.get("power_live") else "cloud",
                 "sturing_actief": bool(self.coordinator.settings.get("active")),
             }
         if key == "kosten_dynamisch_vandaag":
