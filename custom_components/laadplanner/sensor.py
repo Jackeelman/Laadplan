@@ -115,6 +115,8 @@ class PlannerSensor(LaadplannerEntity, SensorEntity):
             "fasen",
             "auto_gepauzeerd",
             "handmatig_aan",
+            "soc_auto",
+            "soc_geschat",
             "bekende_prijzen",
             "sturing_actief",
             "kwh_zonder_prijs",
@@ -158,6 +160,10 @@ class PlannerSensor(LaadplannerEntity, SensorEntity):
                 "fasen": data["charger_phases"],
                 "auto_gepauzeerd": data["car_paused"],
                 "handmatig_aan": data.get("manual_on", False),
+                # The car's own (cloud) SoC and, while charging, the estimate
+                # with what the charger counted since that reading.
+                "soc_auto": data.get("soc_car"),
+                "soc_geschat": data.get("soc_estimate"),
                 "bekende_prijzen": data["prices_known"],
                 "sturing_actief": bool(self.coordinator.settings.get("active")),
             }

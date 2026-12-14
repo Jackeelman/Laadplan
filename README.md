@@ -133,6 +133,19 @@ De Enphase-cloud meldt de stand van de laadpaal minuten te laat (getest 15-11-20
 
 Hoeveel de auto echt afneemt, leert de module uit de **energiemeter van de laadpaal** (kWh-totaal), gemiddeld over minstens 10 minuten. Dat gebeurt alleen bij een vaste laadstroom, in de stand Handmatig en terwijl er geladen wordt. Het vermogensgetal van Enphase is een korte vensterschatting die flink springt (28-11: van 2,8 tot 13,8 kW); de kWh-meter gaf over 63 minuten netjes 10,7 kW. Zonder energiemeter valt de module terug op het vermogensgetal.
 
+## Geschatte laadstand tussen FordPass-updates
+
+FordPass werkt de laadstand van de auto soms pas na een half uur bij. Om niet met een verouderd getal te rekenen, telt de module de kWh van de **energiemeter van de laadpaal** op bij de laatste laadstand van de auto:
+
+- Het beginpunt is het moment waarop de auto zijn laadstand doorgaf (`lastrefresh` van FordPass), niet het moment waarop HA hem binnenkreeg. Daarom bewaart de module de meterstanden van de laatste 4 uur. Hij telt vanaf de eerste meterstand ná dat moment: wat daarvoor geladen is, zit al in de laadstand van de auto.
+- Springt `lastrefresh` terug naar een oude tijd (gezien 13-12), dan houdt hij de nieuwste tijd aan die hij gezien heeft.
+- Geladen kWh × laadrendement ÷ accucapaciteit, met **5% marge naar beneden**: liever iets te laat stoppen dan te vroeg.
+- Komt er een nieuwe laadstand van de auto, dan begint de telling opnieuw vanaf dat punt.
+- Losgekoppeld, of de meter springt terug: dan begint de telling opnieuw. Is een sensor even niet beschikbaar, dan is er even geen schatting, maar de meterstanden blijven bewaard.
+- Na een herstart van HA telt hij vanaf de eerste meterstand die hij ziet (ook de veilige kant).
+
+Met de geschatte laadstand rekenen het plan, het stoppen bij het doel en `sensor.laadplanner_resterende_vraag` (dus ook een EMS met strategie Extern). Op `sensor.laadplanner_plan` staan de attributen `soc_auto` (wat FordPass zegt) en `soc_geschat` (de schatting, leeg als er niets bij te tellen is).
+
 ## Terugvaloptie via de auto (FordPass)
 
 Kent de Enphase-cloud de laadsessie niet, dan negeert de paal elk "uit", ook dat van de Enphase-app (gezien op 15-11, zie issue #10). Dan pauzeert de module de **auto** zelf via FordPass:

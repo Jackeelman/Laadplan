@@ -38,6 +38,8 @@ from .const import (
     ENERGY_MAX_GAP_S,
     ENERGY_WEIGHT,
     ENERGY_WINDOW_S,
+    SOC_ESTIMATE_MARGIN,
+    SOC_HISTORY_S,
     EXTERNAL_MAX_AGE_S,
     EXTERNAL_ON_ABOVE,
     KEEP_RUNNING_GAP_S,
@@ -295,6 +297,12 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Start of the current kWh window on the charger's own energy meter:
         # (sample time, kWh).
         self._energy_start: tuple[datetime, float] | None = None
+        # The charger's kWh readings of this session, to add what went in
+        # since the car's last (cloud) SoC reading.
+        self._energy_history: list[tuple[datetime, float]] = []
+        self.soc_car: float | None = None
+        self.soc_estimate: float | None = None
+        self._car_read_max: datetime | None = None
         # Grid import power from the P1 meter (kW), and its value at the
         # moment of the last stop: the one signal that does not depend on
         # the Enphase or Ford cloud.
@@ -485,6 +493,8 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "charger_phases": self.charger_phases,
             "car_paused": self.car_paused_by_us,
             "manual_on": self.manual_on_at is not None,
+            "soc_car": self.soc_car,
+            "soc_estimate": self.soc_estimate,
             "solar_before_deadline": plan_input.solar_before_deadline_kwh,
             "prices_known": len(prices),
             "sim": self._sim_shown,
@@ -762,6 +772,86 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.charge_factor = (1 - ENERGY_WEIGHT) * self.charge_factor + ENERGY_WEIGHT * ratio
         return True
 
+    def _estimate_soc(self, now: datetime) -> float | None:
+        """The car's SoC now: its last cloud reading plus what went in since.
+
+        FordPass lags up to half an hour behind. While charging at 11 kW
+        that is about 5 kWh, so the remaining demand (and the EMS plan built
+        on it) stays too high and the car charges past its target. The
+        charger's own kWh meter is fresher: add what it counted since the
+        moment the car's reading was taken. Counted a little low (margin),
+        so the estimate never stops a charge before the car really is there.
+        A new reading from the car replaces the estimate.
+        """
+        state = self._state(CONF_SOC)
+        car = _float(state)
+        self.soc_car = car
+        self.soc_estimate = None
+        plug = self._state(CONF_PLUG)
+        if plug is not None and plug.state not in _BAD and not self._plugged():
+            # Unplugged: the next session starts from scratch.
+            self._energy_history.clear()
+            self._car_read_max = None
+            return car
+        if car is None or state is None or not self._plugged():
+            # A sensor briefly unavailable: no estimate now, but keep the
+            # meter readings so counting picks up again when it is back.
+            return car
+        sample = self._energy_sample()
+        if sample is not None:
+            history = self._energy_history
+            if history and sample[1] < history[-1][1]:
+                history.clear()  # meter reset or replaced: start over
+            if not history or sample[0] > history[-1][0]:
+                history.append(sample)
+            cutoff = now - timedelta(seconds=SOC_HISTORY_S)
+            while len(history) > 1 and history[1][0] <= cutoff:
+                history.pop(0)
+        if not self._energy_history:
+            return car
+        read_at = self._car_reading_time(state)
+        # Count from the first meter reading at or after the car's reading:
+        # what went in before that is already in the car's SoC. Counting
+        # from the reading before it would add that part twice (the meter
+        # can be 15 minutes apart). This one errs low, the safe side; also
+        # after a restart, when all readings are newer than the car's.
+        after = [kwh for when, kwh in self._energy_history if when >= read_at]
+        start = after[0] if after else self._energy_history[-1][1]
+        charged = max(0.0, self._energy_history[-1][1] - start)
+        if charged <= 0:
+            return car
+        capacity = float(self.conf(CONF_CAPACITY))
+        eff = float(self.settings[SET_EFFICIENCY])
+        if capacity <= 0:
+            return car
+        added = charged * eff * SOC_ESTIMATE_MARGIN / capacity * 100
+        self.soc_estimate = round(min(100.0, car + added), 1)
+        return self.soc_estimate
+
+    def _car_reading_time(self, soc: State) -> datetime:
+        """When the car's SoC reading was taken (its cloud refresh time)."""
+        if self.conf(CONF_CAR_REFRESH):
+            refresh = self._state(CONF_CAR_REFRESH)
+            if refresh is not None and refresh.state not in _BAD:
+                when = dt_util.parse_datetime(str(refresh.state))
+                if when is not None:
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=dt_util.UTC)
+                    # FordPass sometimes jumps back to an old refresh time
+                    # for a while (seen 13-12, up to 2 hours). The car's
+                    # data is never older than what we already saw.
+                    if self._car_read_max is not None and when < self._car_read_max:
+                        when = self._car_read_max
+                    self._car_read_max = when
+                    # The refresh time is when the car sent its data, often
+                    # well before HA saw the new SoC: that lag is what we
+                    # fill. A refresh much older than the SoC's own change
+                    # is a stale sensor; then the change time is the safe
+                    # side (it counts less).
+                    if when >= soc.last_changed - timedelta(hours=1):
+                        return when
+        return soc.last_changed
+
     def _build_input(self, now: datetime, prices: list[pl.PriceSlot]) -> pl.PlanInput:
         deadline = pl.next_deadline(now, self._deadline_time())
         solar = pl.solar_share_before(
@@ -773,7 +863,7 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         power = self._charge_power_kw()
         return pl.PlanInput(
             now=now,
-            soc_pct=_float(self._state(CONF_SOC)),
+            soc_pct=self._estimate_soc(now),
             target_pct=float(self.settings[SET_TARGET]),
             capacity_kwh=float(self.conf(CONF_CAPACITY)),
             efficiency=float(self.settings[SET_EFFICIENCY]),
