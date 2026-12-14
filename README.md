@@ -129,6 +129,16 @@ De Enphase-cloud meldt de stand van de laadpaal minuten te laat (getest 15-11-20
 - Het deel dat de auto van het ingestelde vermogen opneemt, leert hij alleen als de paal op Handmatig staat (Groen kan op één fase laden). Neemt de auto minder dan de helft van het ingestelde vermogen op, dan laadt de paal op één fase of in zijn veiligheidsstand; dat leert hij niet (gezien 23-11: uren op één fase drukten de schatting van 9,9 naar 5,9 kW). Een factor die vóór 0.7.1 geleerd is, gooit hij bij de update één keer weg; hij begint dan weer bij 90%.
 - Loopt het laden al en valt het huidige kwartier uit het plan terwijl het volgende geplande kwartier binnen 30 minuten begint, dan laadt hij door tot dat kwartier. Alleen bij een vast contract. De auto is dan alleen iets eerder klaar (gezien 28-11: aan 23:31, uit 23:34, aan 23:45, uit 23:47).
 
+## Snelle laadpaalmeting (MQTT)
+
+Sinds enphase_ev 5.8 kan de Enphase-integratie het laadvermogen rechtstreeks van de paal krijgen ("Enable MQTT Readings" in de opties). Tijdens het laden werkt `sensor.iq_ev_charger_1219_vermogen` dan ongeveer elke 30 seconden bij in plaats van elke 5 minuten via de cloud. Het blijft dezelfde entiteit; komt er een tijd geen MQTT-bericht, dan geeft de Enphase-sensor zelf weer de cloudschatting.
+
+- **Sneller reageren:** gaat het vermogen van de paal over 1 kW heen (start of stop), of verandert de schakelaar van de paal, dan rekent de module meteen opnieuw in plaats van op de minuuttimer te wachten (hooguit eens per 10 seconden). Bij een MQTT-meting is een start of stop zo binnen seconden bevestigd.
+- **Live of cloud:** een meting telt als live als het attribuut `method` `charger_mqtt` is en `sampled_at_utc` hooguit 2 minuten oud is. Anders gelden alle bestaande cloudregels hierboven ongewijzigd.
+- **Auto pauzeren:** laat een live meting 2,5 minuut na "uit" nog meer dan 1 kW zien, dan telt dat als bewijs om de auto via FordPass te pauzeren. De cloudwaarde telt daar nog steeds niet voor.
+- Het attribuut `laadpaalmeting` van `sensor.laadplanner_plan` laat zien welke meting nu gebruikt wordt: `snel` of `cloud`.
+- Strategie Extern en het leren uit de kWh-meter van de paal werken zoals voorheen.
+
 ## Leren van het laadvermogen
 
 Hoeveel de auto echt afneemt, leert de module uit de **energiemeter van de laadpaal** (kWh-totaal), gemiddeld over minstens 10 minuten. Dat gebeurt alleen bij een vaste laadstroom, in de stand Handmatig en terwijl er geladen wordt. Het vermogensgetal van Enphase is een korte vensterschatting die flink springt (28-11: van 2,8 tot 13,8 kW); de kWh-meter gaf over 63 minuten netjes 10,7 kW. Zonder energiemeter valt de module terug op het vermogensgetal.
@@ -154,6 +164,7 @@ Kent de Enphase-cloud de laadsessie niet, dan negeert de paal elk "uit", ook dat
   - de **P1-meter, gecorrigeerd voor de thuisaccu**: het verbruik zonder accu is niet met minstens de helft van het laadvermogen gedaald sinds vlak voor de stop. Een accu die van het net laadt (tot 7,5 kW) telt dus niet als auto. Werkt niet als de auto op zon laadde.
   - of een **verse** laadstatus van FordPass (ververst na de stop).
   - Is het accuvermogen onbekend, dan zijn **beide** nodig: P1 én FordPass.
+  - of een **live** vermogen van de paal zelf (MQTT, zie Snelle laadpaalmeting).
   - Op de Enphase-cloud wordt hierbij niet vertrouwd. Hooguit 2 keer per stop.
 - **Nooit op pauze laten hangen:**
   - "Zelf gepauzeerd" wordt meteen opgeslagen en overleeft een herstart van HA.

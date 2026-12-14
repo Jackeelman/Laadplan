@@ -1291,7 +1291,9 @@ async def test_switched_on_by_hand_ends_when_unplugged(hass: HomeAssistant, free
     # Next plug-in follows the plan again.
     hass.states.async_set("binary_sensor.iq_ev_charger_1219_ingeplugd", "on")
     hass.states.async_set("switch.iq_ev_charger_1219", "on")
-    freezer.tick(timedelta(minutes=3))
+    await hass.async_block_till_done()  # the switch change itself triggers a run
+    assert len(off) == 1
+    freezer.tick(timedelta(minutes=1))  # within the resend interval: no second "off"
     await coordinator.async_refresh()
     await hass.async_block_till_done()
     assert len(off) == 1
@@ -1313,7 +1315,9 @@ async def test_automation_switching_on_is_not_by_hand(hass: HomeAssistant, freez
     await hass.async_block_till_done()
     assert coordinator.manual_on_at is None
     hass.states.async_set("switch.iq_ev_charger_1219", "on")
-    freezer.tick(timedelta(minutes=3))
+    await hass.async_block_till_done()  # the switch change itself triggers a run
+    assert len(off) == 1
+    freezer.tick(timedelta(minutes=1))  # within the resend interval: no second "off"
     await coordinator.async_refresh()
     await hass.async_block_till_done()
     assert len(off) == 1
@@ -1527,3 +1531,80 @@ async def test_estimate_survives_plug_sensor_briefly_unavailable(hass: HomeAssis
     await coordinator.async_refresh()
     # Counted from the car's reading, not from when the plug came back.
     assert coordinator.soc_estimate == pytest.approx(50 + _added_pct(3.6), abs=0.1)
+
+
+# --- 14-12: live charger reading via MQTT (enphase_ev 5.8) -------------------
+
+POWER = "sensor.iq_ev_charger_1219_vermogen"
+
+
+def _live_power(hass, watts: str) -> None:
+    hass.states.async_set(POWER, watts, {
+        "unit_of_measurement": "W", "method": "charger_mqtt", "source": "live_status",
+        "sampled_at_utc": dt_util.utcnow().isoformat(), "last_window_seconds": None})
+
+
+async def test_live_power_shown_on_plan(hass: HomeAssistant, freezer) -> None:
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    assert hass.states.get("sensor.laadplanner_plan").attributes["laadpaalmeting"] == "cloud"
+    _live_power(hass, "10800")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.laadplanner_plan").attributes["laadpaalmeting"] == "snel"
+    # no new MQTT reading for a few minutes: no longer live
+    freezer.tick(timedelta(minutes=3))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.laadplanner_plan").attributes["laadpaalmeting"] == "cloud"
+
+
+async def test_cloud_estimate_is_not_live(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    hass.states.async_set(POWER, "10668", {
+        "unit_of_measurement": "W", "method": "lifetime_energy_window",
+        "sampled_at_utc": dt_util.utcnow().isoformat(), "last_window_seconds": 300})
+    assert not entry.runtime_data._power_is_live(dt_util.utcnow())
+
+
+async def test_charger_start_triggers_refresh(hass: HomeAssistant, freezer) -> None:
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    runs = []
+    original = coordinator._async_update_data
+
+    async def counting():
+        runs.append(1)
+        return await original()
+
+    coordinator._async_update_data = counting
+    _live_power(hass, "0")  # still not charging: no extra run
+    await hass.async_block_till_done()
+    assert runs == []
+    _live_power(hass, "10800")  # charging starts: recalculate right away
+    await hass.async_block_till_done()
+    assert runs == [1]
+    _live_power(hass, "10750")  # still charging: nothing new
+    await hass.async_block_till_done()
+    assert runs == [1]
+
+
+async def test_live_power_is_proof_to_pause_car(hass: HomeAssistant, freezer) -> None:
+    """Battery unknown, no FordPass: the cloud alone never paused the car;
+    a live reading from the charger itself does."""
+    entry = await _setup(hass)
+    coordinator, press, level = await _charging_ignored_stop(hass, freezer, entry)
+    hass.states.async_remove(BATTERY)
+    for _ in range(4):
+        freezer.tick(timedelta(minutes=1))
+        level += 0.18
+        hass.states.async_set(IMPORT, f"{level:.3f}")
+        hass.states.async_set(POWER, "10800", {"unit_of_measurement": "W"})  # cloud
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+    assert press == []
+    freezer.tick(timedelta(minutes=1))
+    _live_power(hass, "10800")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert [c.data["entity_id"] for c in press] == [PAUSE]
