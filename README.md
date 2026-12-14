@@ -137,10 +137,11 @@ Hoeveel de auto echt afneemt, leert de module uit de **energiemeter van de laadp
 
 FordPass werkt de laadstand van de auto soms pas na een half uur bij. Om niet met een verouderd getal te rekenen, telt de module de kWh van de **energiemeter van de laadpaal** op bij de laatste laadstand van de auto:
 
-- Het beginpunt is het moment waarop de auto zijn laadstand doorgaf (`lastrefresh` van FordPass), niet het moment waarop HA hem binnenkreeg. Daarom bewaart de module de meterstanden van de laatste 4 uur.
+- Het beginpunt is het moment waarop de auto zijn laadstand doorgaf (`lastrefresh` van FordPass), niet het moment waarop HA hem binnenkreeg. Daarom bewaart de module de meterstanden van de laatste 4 uur. Hij telt vanaf de eerste meterstand ná dat moment: wat daarvoor geladen is, zit al in de laadstand van de auto.
+- Springt `lastrefresh` terug naar een oude tijd (gezien 13-12), dan houdt hij de nieuwste tijd aan die hij gezien heeft.
 - Geladen kWh × laadrendement ÷ accucapaciteit, met **5% marge naar beneden**: liever iets te laat stoppen dan te vroeg.
 - Komt er een nieuwe laadstand van de auto, dan begint de telling opnieuw vanaf dat punt.
-- Niet ingeplugd, of de meter springt terug: dan geen schatting.
+- Losgekoppeld, of de meter springt terug: dan begint de telling opnieuw. Is een sensor even niet beschikbaar, dan is er even geen schatting, maar de meterstanden blijven bewaard.
 - Na een herstart van HA telt hij vanaf de eerste meterstand die hij ziet (ook de veilige kant).
 
 Met de geschatte laadstand rekenen het plan, het stoppen bij het doel en `sensor.laadplanner_resterende_vraag` (dus ook een EMS met strategie Extern). Op `sensor.laadplanner_plan` staan de attributen `soc_auto` (wat FordPass zegt) en `soc_geschat` (de schatting, leeg als er niets bij te tellen is).

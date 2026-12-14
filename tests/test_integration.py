@@ -1440,3 +1440,90 @@ async def test_estimate_after_restart_counts_from_first_reading(hass: HomeAssist
     _energy(hass, 101.8)
     await coordinator.async_refresh()
     assert coordinator.soc_estimate == pytest.approx(50 + _added_pct(1.8), abs=0.1)
+
+
+async def test_estimate_does_not_count_energy_before_car_reading_twice(hass: HomeAssistant, freezer) -> None:
+    # Meter readings 10 minutes apart, car reading in between: what went in
+    # before the car's reading is already in its SoC.
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    _car_soc(hass, "50", minutes_ago=30)
+    _energy(hass, 100.0)
+    await coordinator.async_refresh()
+    freezer.tick(timedelta(minutes=10))
+    _car_soc(hass, "52", minutes_ago=5)
+    _energy(hass, 101.8)
+    await coordinator.async_refresh()
+    assert coordinator.soc_estimate is None  # nothing counted after the reading yet
+    freezer.tick(timedelta(minutes=10))
+    _energy(hass, 103.6)
+    await coordinator.async_refresh()
+    assert coordinator.soc_estimate == pytest.approx(52 + _added_pct(1.8), abs=0.1)
+
+
+async def test_estimate_ignores_refresh_time_jumping_back(hass: HomeAssistant, freezer) -> None:
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    _car_soc(hass, "50")
+    _energy(hass, 100.0)
+    await coordinator.async_refresh()
+    for minute in range(1, 21):
+        freezer.tick(timedelta(minutes=1))
+        _energy(hass, 100.0 + 0.18 * minute)
+        await coordinator.async_refresh()
+    expected = coordinator.soc_estimate
+    # FordPass falls back to a refresh time days old (seen 13-12).
+    hass.states.async_set("sensor.fordpass_jouw_vin_lastrefresh",
+                          (dt_util.utcnow() - timedelta(days=5)).isoformat())
+    await coordinator.async_refresh()
+    assert coordinator.soc_estimate == expected
+
+
+async def test_estimate_with_car_reading_older_than_history(hass: HomeAssistant, freezer) -> None:
+    # Car reading older than the 4 hours of meter history kept: only the
+    # kept part counts (too little, the safe side).
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    _car_soc(hass, "20")
+    _energy(hass, 100.0)
+    await coordinator.async_refresh()
+    for step in range(1, 11):  # 5 hours, 1 kWh per half hour
+        freezer.tick(timedelta(minutes=30))
+        _energy(hass, 100.0 + step)
+        await coordinator.async_refresh()
+    assert 20 + _added_pct(8) <= coordinator.soc_estimate < 20 + _added_pct(10)
+
+
+async def test_estimate_survives_meter_briefly_unavailable(hass: HomeAssistant, freezer) -> None:
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    _car_soc(hass, "50")
+    _energy(hass, 100.0)
+    await coordinator.async_refresh()
+    freezer.tick(timedelta(minutes=10))
+    _energy(hass, 101.8)
+    await coordinator.async_refresh()
+    expected = coordinator.soc_estimate
+    freezer.tick(timedelta(minutes=1))
+    hass.states.async_set(ENERGY, "unavailable")
+    await coordinator.async_refresh()
+    assert coordinator.soc_estimate == expected
+
+
+async def test_estimate_survives_plug_sensor_briefly_unavailable(hass: HomeAssistant, freezer) -> None:
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    _car_soc(hass, "50")
+    _energy(hass, 100.0)
+    await coordinator.async_refresh()
+    freezer.tick(timedelta(minutes=10))
+    hass.states.async_set("binary_sensor.iq_ev_charger_1219_ingeplugd", "unavailable")
+    _energy(hass, 101.8)
+    await coordinator.async_refresh()
+    assert coordinator.soc_estimate is None
+    freezer.tick(timedelta(minutes=10))
+    hass.states.async_set("binary_sensor.iq_ev_charger_1219_ingeplugd", "on")
+    _energy(hass, 103.6)
+    await coordinator.async_refresh()
+    # Counted from the car's reading, not from when the plug came back.
+    assert coordinator.soc_estimate == pytest.approx(50 + _added_pct(3.6), abs=0.1)

@@ -302,6 +302,7 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._energy_history: list[tuple[datetime, float]] = []
         self.soc_car: float | None = None
         self.soc_estimate: float | None = None
+        self._car_read_max: datetime | None = None
         # Grid import power from the P1 meter (kW), and its value at the
         # moment of the last stop: the one signal that does not depend on
         # the Enphase or Ford cloud.
@@ -786,8 +787,15 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         car = _float(state)
         self.soc_car = car
         self.soc_estimate = None
-        if car is None or state is None or not self._plugged():
+        plug = self._state(CONF_PLUG)
+        if plug is not None and plug.state not in _BAD and not self._plugged():
+            # Unplugged: the next session starts from scratch.
             self._energy_history.clear()
+            self._car_read_max = None
+            return car
+        if car is None or state is None or not self._plugged():
+            # A sensor briefly unavailable: no estimate now, but keep the
+            # meter readings so counting picks up again when it is back.
             return car
         sample = self._energy_sample()
         if sample is not None:
@@ -802,10 +810,13 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self._energy_history:
             return car
         read_at = self._car_reading_time(state)
-        before = [kwh for when, kwh in self._energy_history if when <= read_at]
-        # No reading from before the car's: we only know since our first
-        # one (just restarted). Counting from there is on the safe side.
-        start = before[-1] if before else self._energy_history[0][1]
+        # Count from the first meter reading at or after the car's reading:
+        # what went in before that is already in the car's SoC. Counting
+        # from the reading before it would add that part twice (the meter
+        # can be 15 minutes apart). This one errs low, the safe side; also
+        # after a restart, when all readings are newer than the car's.
+        after = [kwh for when, kwh in self._energy_history if when >= read_at]
+        start = after[0] if after else self._energy_history[-1][1]
         charged = max(0.0, self._energy_history[-1][1] - start)
         if charged <= 0:
             return car
@@ -826,6 +837,12 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if when is not None:
                     if when.tzinfo is None:
                         when = when.replace(tzinfo=dt_util.UTC)
+                    # FordPass sometimes jumps back to an old refresh time
+                    # for a while (seen 13-12, up to 2 hours). The car's
+                    # data is never older than what we already saw.
+                    if self._car_read_max is not None and when < self._car_read_max:
+                        when = self._car_read_max
+                    self._car_read_max = when
                     # The refresh time is when the car sent its data, often
                     # well before HA saw the new SoC: that lag is what we
                     # fill. A refresh much older than the SoC's own change
