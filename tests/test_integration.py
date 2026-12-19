@@ -1608,3 +1608,51 @@ async def test_live_power_is_proof_to_pause_car(hass: HomeAssistant, freezer) ->
     await coordinator.async_refresh()
     await hass.async_block_till_done()
     assert [c.data["entity_id"] for c in press] == [PAUSE]
+
+
+# --- 19-12: Enphase keeps reporting "charging" after the car finished --------
+
+def _car_status(hass, status: str) -> None:
+    hass.states.async_set("sensor.fordpass_jouw_vin_elvehcharging", status)
+    hass.states.async_set("sensor.fordpass_jouw_vin_lastrefresh",
+                          dt_util.utcnow().isoformat())
+
+
+async def test_stale_charger_power_outvoted_by_car_and_p1(hass: HomeAssistant) -> None:
+    """Live MQTT says 10.6 kW, but the car says completed (fresh) and the
+    house load without the battery is 2.6 kW: not charging."""
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    _live_power(hass, "10588")
+    _car_status(hass, "COMPLETED")
+    coordinator.load_kw = 2.6
+    now = dt_util.utcnow()
+    assert not coordinator._power_shows_charging()
+    assert not coordinator._power_is_live(now)
+
+
+async def test_charger_power_kept_when_only_one_source_disagrees(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    _live_power(hass, "10588")
+    # car charging (e.g. on solar, low import): the charger is believed
+    _car_status(hass, "IN_PROGRESS")
+    coordinator.load_kw = 0.5
+    assert coordinator._power_shows_charging()
+    # car completed but P1 shows the car's load: believed too
+    _car_status(hass, "COMPLETED")
+    coordinator.load_kw = 11.0
+    assert coordinator._power_shows_charging()
+    # P1 unknown: believed
+    coordinator.load_kw = None
+    assert coordinator._power_shows_charging()
+
+
+async def test_old_car_status_does_not_outvote_charger(hass: HomeAssistant, freezer) -> None:
+    entry = await _setup(hass)
+    coordinator = entry.runtime_data
+    _car_status(hass, "COMPLETED")
+    freezer.tick(timedelta(minutes=30))
+    _live_power(hass, "10588")
+    coordinator.load_kw = 2.6
+    assert coordinator._power_shows_charging()
