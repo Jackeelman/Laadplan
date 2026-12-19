@@ -681,6 +681,8 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         if self._learn_from_energy():
             return
+        if self._power_contradicted():
+            return  # stale charger reading (see _power_contradicted)
         state = self._state(CONF_CHARGER_POWER)
         kw = _power_kw(state)
         if kw is None or state is None:
@@ -1071,7 +1073,30 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     def _power_shows_charging(self) -> bool:
-        return _shows_charging(self._state(CONF_CHARGER_POWER))
+        if not _shows_charging(self._state(CONF_CHARGER_POWER)):
+            return False
+        return not self._power_contradicted()
+
+    def _power_contradicted(self) -> bool:
+        """The car and the P1 meter together say the charger power is stale.
+
+        19-12: the car stopped at its 80 % target at 08:39, but Enphase kept
+        reporting "charging" for over an hour, live (MQTT, fresh timestamps)
+        10.6 kW alternating with a 1.6 kW cloud estimate. The planner kept
+        sending stops. Only when both independent sources agree is the
+        charger outvoted: the car reports a non-charging state with fresh
+        data, and the load (P1 import without the home battery) is far
+        below the charging power. With solar charging the car itself says
+        "charging", so this never blocks that.
+        """
+        if self.load_kw is None or self.load_kw >= 0.6 * self._charge_power_kw():
+            return False
+        car = self._state(CONF_CAR_STATUS)
+        if car is None or car.state in _BAD:
+            return False
+        if str(car.state).lower() in CAR_CHARGING_STATES:
+            return False
+        return self._car_data_newer_than(dt_util.utcnow() - timedelta(minutes=15), car)
 
     def _power_is_live(self, now: datetime) -> bool:
         """The charger power comes from the charger itself, not the cloud.
@@ -1084,6 +1109,8 @@ class LaadplannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         state = self._state(CONF_CHARGER_POWER)
         if state is None or state.state in _BAD:
+            return False
+        if self._power_contradicted():
             return False
         if state.attributes.get("method") != "charger_mqtt":
             return False
